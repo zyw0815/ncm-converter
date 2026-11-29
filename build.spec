@@ -12,7 +12,8 @@ with open("version.py", encoding="utf-8") as _f:
 APP_VERSION = _ver["__version__"]
 
 # 各平台图标
-_icon = "assets/icon.ico" if sys.platform.startswith("win") else "assets/icon.icns"
+_windows = sys.platform.startswith("win")
+_icon = "assets/icon.ico" if _windows else "assets/icon.icns"
 
 a = Analysis(
     ['main.py'],
@@ -33,8 +34,9 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
-    [],
-    exclude_binaries=True,
+    a.binaries if _windows else [],
+    a.datas if _windows else [],
+    exclude_binaries=not _windows,
     name='NCM-Converter',
     debug=False,
     bootloader_ignore_signals=False,
@@ -44,25 +46,26 @@ exe = EXE(
     icon=_icon,
 )
 
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    strip=False,
-    upx=False,
-    name='NCM-Converter',
-)
+if not _windows:
+    coll = COLLECT(
+        exe,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        strip=False,
+        upx=False,
+        name='NCM-Converter',
+    )
 
-app = BUNDLE(
-    coll,
-    name='NCM-Converter.app',
-    bundle_identifier='com.ncmconverter.app',
-    icon='assets/icon.icns',
-    version=APP_VERSION,
-    info_plist={
-        'CFBundleShortVersionString': APP_VERSION,
-        'CFBundleVersion': APP_VERSION,
-        'NSHighResolutionCapable': True,
-    },
-)
+    app = BUNDLE(
+        coll,
+        name='NCM-Converter.app',
+        bundle_identifier='com.ncmconverter.app',
+        icon='assets/icon.icns',
+        version=APP_VERSION,
+        info_plist={
+            'CFBundleShortVersionString': APP_VERSION,
+            'CFBundleVersion': APP_VERSION,
+            'NSHighResolutionCapable': True,
+        },
+    )

@@ -51,7 +51,36 @@ jobs:
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "dist/NCM-Converter/*" -DestinationPath "${{ matrix.artifact }}.zip"
+        run: Compress-Archive -LiteralPath "dist/NCM-Converter.exe" -DestinationPath "${{ matrix.artifact }}.zip"
+
+      - name: Smoke test packaged Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $unpacked = Join-Path $env:RUNNER_TEMP 'ncm-converter-smoke'
+          Expand-Archive -LiteralPath "${{ matrix.artifact }}.zip" -DestinationPath $unpacked
+          $exe = Join-Path $unpacked 'NCM-Converter.exe'
+          $launcher = Start-Process -FilePath $exe -WorkingDirectory $unpacked -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 500
+              if ($launcher.HasExited) {
+                throw "App exited before opening its main window (exit code $($launcher.ExitCode))."
+              }
+              # PyInstaller opens the window in the child process in one-file mode.
+              $app = Get-Process -Name 'NCM-Converter' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $exe -and $_.MainWindowTitle -like 'NCM * v*' } |
+                Select-Object -First 1
+            } until ($app -or (Get-Date) -ge $deadline)
+            if (-not $app) { throw 'The app did not open its main window within 30 seconds.' }
+            if (-not $app.CloseMainWindow() -or -not $launcher.WaitForExit(10000)) {
+              throw 'The packaged app did not shut down cleanly.'
+            }
+            if ($launcher.ExitCode -ne 0) { throw "App exited with code $($launcher.ExitCode)." }
+          } finally {
+            if (-not $launcher.HasExited) { taskkill.exe /PID $launcher.Id /T /F | Out-Null }
+          }
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
