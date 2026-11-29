@@ -10,7 +10,7 @@
 [![release](https://img.shields.io/github/v/release/zyw0815/ncm-converter)](https://github.com/zyw0815/ncm-converter/releases)
 [![license](https://img.shields.io/badge/license-非商业使用-blue)](#说明)
 
-[下载安装](#下载安装) · [功能特性](#特性) · [截图](#截图) · [从源码构建](#从源码构建) · [说明](#说明)
+[下载安装](#下载安装) · [功能特性](#特性) · [在线歌词](#在线歌词) · [截图](#截图) · [从源码构建](#从源码构建) · [说明](#说明)
 
 </div>
 
@@ -18,19 +18,19 @@
 
 ## 下载安装
 
-前往 [Releases](https://github.com/zyw0815/ncm-converter/releases) 页面下载最新版本:
+前往 [Releases](https://github.com/zyw0815/ncm-converter/releases/latest) 页面下载最新版本:
 
 | 平台 | 文件 | 大小 |
 | --- | --- | --- |
-| Windows | `NCM-Converter-windows.zip` | ~55 MB |
-| macOS (Apple Silicon) | `NCM-Converter-macos-arm64.zip` | ~32 MB |
+| Windows | `NCM-Converter-windows.zip` | ~56 MB |
+| macOS (Apple Silicon) | `NCM-Converter-macos-arm64.zip` | ~36 MB |
 
 系统要求:
 
 - Windows 10 或更高版本
 - macOS 11.0 或更高版本(Apple 芯片)
 
-> 下载后解压即可运行,无需自行安装 Python。macOS 仅提供 Apple 芯片(arm64)包;Intel Mac 用户请见「[从源码构建](#从源码构建)」。可选安装 [ffmpeg](https://ffmpeg.org/) 才能使用「转 WAV」功能,不安装不影响其他功能。
+> Windows 用户解压后打开 `NCM-Converter.exe`，运行依赖已打包在内，可单独移动这个文件。macOS 用户解压后打开 `NCM-Converter.app`，Intel Mac 用户可[从源码构建](#从源码构建)。安装 [ffmpeg](https://ffmpeg.org/) 后可使用「转 WAV」功能。
 
 ## 特性
 
@@ -42,8 +42,15 @@
 - **批量与队列管理**:拖入文件或文件夹(递归扫描)、带序号的列表、多线程转换、逐文件进度与动效;可移除选中项(Delete / Backspace)或一键清空。
 - **转换前预览**:直接显示标题 / 歌手 / 专辑 / 格式 / 封面缩略图。
 - **元数据与封面**:写回 FLAC / MP3;非 RGB 封面会归一化为 RGB,确保播放器能显示。
-- **歌词**:源文件旁有同名 `.lrc` 时可加入结果——可选「外嵌」(在输出旁生成 `.lrc`,推荐,兼容性最好) 或「内嵌」(写进音频文件内部);会清理 NetEase 的 JSON 行、保留时间轴歌词。
+- **歌词**:转换时默认勾选「添加歌词」并选择「内嵌」，将歌词写入输出的 MP3/FLAC。优先使用源文件旁同名 `.lrc`;没有时按 NCM 内的歌曲 ID 在线补全。也可选择「外嵌」在音频旁生成同名 `.lrc`。原文与翻译合并在同一 LRC 中。
+- **独立下载歌词**:选择「歌曲」或「公开歌单」,输入数字 ID、网易云网址或官方分享短链。Windows 版将 LRC 保存到 `C:\LRC`（首次下载时自动创建），不受音频输出目录影响。已有文件会跳过,进度可查看和取消。
 - **贴心选项**:命名模板、保留目录结构、冲突策略(覆盖 / 重命名 / 跳过)、可选转 WAV(未装 ffmpeg 时自动置灰)、可选转换后删除原文件(连同同名 `.lrc`,带确认)、深 / 浅主题、失败重试、一键打开输出目录——每个选项旁都有「?」帮助按钮。
+
+## 在线歌词
+
+转换 NCM 时默认启用「添加歌词」和「内嵌」，将歌词直接写入输出的 MP3/FLAC 文件。程序先读取源文件旁的同名 `.lrc`;只有缺失时才使用 NCM 元数据里的歌曲 ID 在线查询。也可选择「外嵌」输出音频旁的同名 `.lrc`，或取消勾选不添加歌词。WAV 不支持内嵌，选择「转 WAV」时会生成同名外嵌 `.lrc`。歌词查询失败不会中断音频导出。
+
+也可在「下载歌词」栏选择「歌曲」或「公开歌单」,输入数字 ID、`music.163.com` 歌曲／歌单网址或 `163cn.tv` 分享短链,然后点击「下载 LRC」。Windows 版把文件写入 `C:\LRC`，首次下载时自动创建；macOS/Linux 写入 `~/Music/LRC`。该目录独立于上方的音频输出目录。文件名包含歌曲 ID,已有 LRC 不会被覆盖。转换 NCM 时生成的外嵌 LRC 仍放在输出音频旁，方便播放器识别。处理过程可取消,无歌词和失败数量会显示在界面上。此功能无需填写 Cookie,仅支持无需登录即可访问的歌曲和公开歌单;仅自己可见的歌单无法读取。
 
 ## 截图
 
@@ -74,7 +81,7 @@ pip install -r requirements-dev.txt
 pyinstaller build.spec
 ```
 
-产物在 `dist/` 目录。
+Windows 产物为 `dist/NCM-Converter.exe`，运行依赖已打包到可执行文件中，可单独移动。macOS 产物为 `dist/NCM-Converter.app`。
 
 PyInstaller 无法跨平台编译,所以 macOS 的 `.app` 必须在 macOS 上构建、Windows 的 `.exe` 必须在 Windows 上构建。若要自动构建,推送一个 `v*` 标签(如 `v1.0.0`):GitHub Actions 会产出 macOS(Apple 芯片,arm64)和 Windows 两个包并挂到 Release。也可在 Actions 页面手动触发。
 
