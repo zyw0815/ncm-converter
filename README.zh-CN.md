@@ -10,7 +10,7 @@
 [![release](https://img.shields.io/github/v/release/zyw0815/ncm-converter)](https://github.com/zyw0815/ncm-converter/releases)
 [![license](https://img.shields.io/badge/license-非商业使用-blue)](#说明)
 
-[下载安装](#下载安装) · [功能特性](#特性) · [截图](#截图) · [从源码构建](#从源码构建) · [说明](#说明)
+[下载安装](#下载安装) · [功能特性](#特性) · [在线歌词](#在线歌词) · [截图](#截图) · [从源码构建](#从源码构建) · [说明](#说明)
 
 </div>
 
@@ -18,19 +18,19 @@
 
 ## 下载安装
 
-前往 [Releases](https://github.com/zyw0815/ncm-converter/releases) 页面下载最新版本:
+前往 [Releases](https://github.com/zyw0815/ncm-converter/releases/latest) 页面下载最新版本:
 
 | 平台 | 文件 | 大小 |
 | --- | --- | --- |
-| Windows | `NCM-Converter-windows.zip` | ~55 MB |
-| macOS (Apple Silicon) | `NCM-Converter-macos-arm64.zip` | ~32 MB |
+| Windows | `NCM-Converter-windows.zip` | ~56 MB |
+| macOS (Apple Silicon) | `NCM-Converter-macos-arm64.zip` | ~36 MB |
 
 系统要求:
 
 - Windows 10 或更高版本
 - macOS 11.0 或更高版本(Apple 芯片)
 
-> 下载后解压即可运行,无需自行安装 Python。macOS 仅提供 Apple 芯片(arm64)包;Intel Mac 用户请见「[从源码构建](#从源码构建)」。可选安装 [ffmpeg](https://ffmpeg.org/) 才能使用「转 WAV」功能,不安装不影响其他功能。
+> Windows 用户解压后打开 `NCM-Converter.exe`，运行依赖已打包在内，可单独移动这个文件。macOS 用户解压后打开 `NCM-Converter.app`，Intel Mac 用户可[从源码构建](#从源码构建)。安装 [ffmpeg](https://ffmpeg.org/) 后可使用「转 WAV」功能。
 
 ## 特性
 

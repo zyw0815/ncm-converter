@@ -10,7 +10,7 @@
 [![release](https://img.shields.io/github/v/release/zyw0815/ncm-converter)](https://github.com/zyw0815/ncm-converter/releases)
 [![license](https://img.shields.io/badge/license-non--commercial-blue)](#notes)
 
-[Download](#download) · [Features](#features) · [Screenshot](#screenshot) · [Build from source](#build-from-source) · [Notes](#notes)
+[Download](#download) · [Features](#features) · [Online lyrics](#online-lyrics) · [Screenshot](#screenshot) · [Build from source](#build-from-source) · [Notes](#notes)
 
 </div>
 
@@ -18,19 +18,19 @@
 
 ## Download
 
-Grab the latest build from the [Releases](https://github.com/zyw0815/ncm-converter/releases) page:
+Grab the latest build from the [Releases](https://github.com/zyw0815/ncm-converter/releases/latest) page:
 
 | Platform | File | Size |
 | --- | --- | --- |
-| Windows | `NCM-Converter-windows.zip` | ~55 MB |
-| macOS (Apple Silicon) | `NCM-Converter-macos-arm64.zip` | ~32 MB |
+| Windows | `NCM-Converter-windows.zip` | ~56 MB |
+| macOS (Apple Silicon) | `NCM-Converter-macos-arm64.zip` | ~36 MB |
 
 Requirements:
 
 - Windows 10 or later
 - macOS 11.0 or later (Apple Silicon)
 
-> Unzip and run — no Python install needed. macOS builds are Apple Silicon (arm64) only; Intel Mac users see "[Build from source](#build-from-source)". Optionally install [ffmpeg](https://ffmpeg.org/) to enable the "convert to WAV" feature; everything else works without it.
+> On Windows, unzip and open `NCM-Converter.exe`. Its runtime dependencies are bundled, so you can move the executable on its own. On macOS, unzip and open `NCM-Converter.app`. Intel Mac users can [build from source](#build-from-source). Install [ffmpeg](https://ffmpeg.org/) to enable WAV conversion.
 
 ## Features
 
