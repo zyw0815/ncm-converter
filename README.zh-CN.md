@@ -81,7 +81,7 @@ pip install -r requirements-dev.txt
 pyinstaller build.spec
 ```
 
-产物在 `dist/` 目录。
+Windows 产物为 `dist/NCM-Converter.exe`，运行依赖已打包到可执行文件中，可单独移动。macOS 产物为 `dist/NCM-Converter.app`。
 
 PyInstaller 无法跨平台编译,所以 macOS 的 `.app` 必须在 macOS 上构建、Windows 的 `.exe` 必须在 Windows 上构建。若要自动构建,推送一个 `v*` 标签(如 `v1.0.0`):GitHub Actions 会产出 macOS(Apple 芯片,arm64)和 Windows 两个包并挂到 Release。也可在 Actions 页面手动触发。
 

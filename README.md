@@ -81,7 +81,7 @@ pip install -r requirements-dev.txt
 pyinstaller build.spec
 ```
 
-The output is placed in the `dist/` directory.
+On Windows, the output is `dist/NCM-Converter.exe`, a standalone executable with its runtime dependencies bundled. On macOS, open `dist/NCM-Converter.app`.
 
 PyInstaller cannot cross-compile, so a macOS `.app` must be built on macOS and a Windows `.exe` on Windows. To build automatically, push a `v*` tag (e.g. `v1.0.0`): GitHub Actions builds a macOS (Apple Silicon, arm64) package and a Windows package and attaches them to the release. You can also trigger the workflow manually from the Actions tab.
 
