@@ -156,8 +156,11 @@ internal class OutputCommitter(
         if (policy == ConflictPolicy.SKIP && actualAudioRel != audioRel) {
             // A concurrent writer took the name between the bridge decision and createDocument;
             // the provider auto-renamed our file. SKIP must not add a new file.
-            sink.deleteFile(actualAudioRel)
-            return CommitOutcome.Skipped("目标已存在，按设置跳过")
+            return if (sink.deleteFile(actualAudioRel)) {
+                CommitOutcome.Skipped("目标已存在，按设置跳过")
+            } else {
+                CommitOutcome.Failed("目标已存在，无法清理自动改名的副本：$actualAudioRel")
+            }
         }
         existing.add(actualAudioRel)
 

@@ -109,6 +109,7 @@ class TestDocumentsProvider : DocumentsProvider() {
     }
 
     override fun deleteDocument(documentId: String) {
+        if (rejectDelete) throw UnsupportedOperationException("test provider: deletion refused")
         val file = fileForDoc(documentId)
         if (!file.exists()) throw FileNotFoundException("no such document: $documentId")
         if (!file.deleteRecursively()) throw IllegalStateException("cannot delete $documentId")
@@ -123,6 +124,11 @@ class TestDocumentsProvider : DocumentsProvider() {
         if (!file.isFile) throw FileNotFoundException("not a file: $documentId")
         if (rejectWt && mode == "wt") {
             throw UnsupportedOperationException("test provider: openOutputStream(\"wt\") is not supported")
+        }
+        if (mode in failAfterOpenModes) {
+            // Model a provider which truncates successfully but fails on the first write.
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_TRUNCATE).close()
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val flags = when (mode) {
             "r" -> ParcelFileDescriptor.MODE_READ_ONLY
@@ -199,6 +205,12 @@ class TestDocumentsProvider : DocumentsProvider() {
         var rejectWt: Boolean = false
 
         @Volatile
+        var failAfterOpenModes: Set<String> = emptySet()
+
+        @Volatile
+        var rejectDelete: Boolean = false
+
+        @Volatile
         var autoRename: Boolean = true
 
         @Volatile
@@ -245,6 +257,8 @@ class TestDocumentsProvider : DocumentsProvider() {
             rootDir(context).deleteRecursively()
             rootDir(context).mkdirs()
             rejectWt = false
+            failAfterOpenModes = emptySet()
+            rejectDelete = false
             autoRename = true
             failCreateNames = mutableSetOf()
         }

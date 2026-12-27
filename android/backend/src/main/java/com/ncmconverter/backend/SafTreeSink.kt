@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 
 /** A SAF/document-provider failure that should be reported to the caller as a readable message. */
@@ -69,16 +70,16 @@ internal class TreeLocation(val treeUri: Uri) {
  *  - [createFile]: `DocumentsContract.createDocument` then `openOutputStream(uri, "w")`. On write
  *    failure the new document is deleted. If the provider auto-renamed the file, the actual
  *    relative path is returned in [SinkResult.Success].
- *  - [overwriteFile]: `openOutputStream(existingDocUri, "wt")`. If the provider refuses `"wt"` or
- *    the stream cannot be opened, the failure is explicit and the original file is left intact
- *    (never renamed). If writing fails after the stream was opened, the truncated document is
- *    deleted (best effort) instead of leaving a half-written file.
+ *  - [overwriteFile]: back up the old bytes before opening "wt". Restore on failure; never
+ *    delete the original document. The backup must survive normal job cache cleanup.
  */
 internal class SafTreeSink private constructor(
     private val resolver: ContentResolver,
     private val location: TreeLocation,
     override val existingNames: MutableSet<String>,
     private val directories: MutableMap<String, DirectoryNode>,
+    private val backupDir: File,
+    private val inputIds: Set<String>,
 ) : TreeSink {
 
     private data class Child(
@@ -118,7 +119,7 @@ internal class SafTreeSink private constructor(
         val actualName = queryDisplayName(createdUri) ?: name
 
         try {
-            writeNewDocument(createdUri, sourceFile)
+            writeDocument(createdUri, sourceFile, "w")
         } catch (e: Exception) {
             val deleted = runCatching { DocumentsContract.deleteDocument(resolver, createdUri) }.getOrDefault(false)
             return SinkResult.Failure(
@@ -150,37 +151,76 @@ internal class SafTreeSink private constructor(
         if (child.isDirectory) {
             return SinkResult.Failure("目标路径是目录，无法覆盖：$rel")
         }
+        if (child.documentId in inputIds) {
+            return SinkResult.Failure("目标是本次导入的源文件，请更换输出目录或选择重命名：$rel")
+        }
         val docUri = location.documentUri(child.documentId)
-        var opened = false
+        val backup = try {
+            backupDir.mkdirs()
+            File.createTempFile("original-", ".bak", backupDir)
+        } catch (e: IOException) {
+            return SinkResult.Failure("无法创建覆盖备份：$rel：${describe(e)}")
+        }
+        var keepBackup = false
         try {
-            val output = resolver.openOutputStream(docUri, "wt")
-                ?: throw IOException("openOutputStream(\"wt\") 返回 null")
-            opened = true
-            output.use { out ->
-                sourceFile.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
-                out.flush()
+            try {
+                copyUriToFile(resolver, docUri, backup)
+            } catch (e: IOException) {
+                // FileNotFoundException may also mean a denied grant. Only recreate a name
+                // after a complete, fresh listing confirms it really disappeared.
+                if (e.cause is FileNotFoundException && confirmedMissing(parent, name)) {
+                    parent.children.remove(name)
+                    existingNames.remove(rel)
+                    return SinkResult.Missing("目标文件不存在：$rel")
+                }
+                return SinkResult.Failure("无法备份原文件，未覆盖：$rel：${describe(e)}")
             }
-            existingNames.add(rel)
+            val output = try {
+                resolver.openOutputStream(docUri, "wt") ?: throw IOException("输出流为空")
+            } catch (e: Exception) {
+                return SinkResult.Failure("无法覆盖已有文件（wt）：$rel：${describe(e)}")
+            }
+            try {
+                output.use { out -> sourceFile.inputStream().use { it.copyTo(out, COPY_BUFFER_BYTES) } }
+            } catch (e: Exception) {
+                val reason = "覆盖写入失败：$rel：${describe(e)}"
+                // Some providers reject write-only descriptors but support read/write.
+                for (mode in listOf("rwt", "wt")) {
+                    if (runCatching { writeDocument(docUri, backup, mode) }.isSuccess) {
+                        return SinkResult.Failure("$reason（已恢复原文件）")
+                    }
+                }
+                keepBackup = true
+                val recoveryPath = FileNames.join(parentRel, backup.name)
+                val copy = createFile(recoveryPath, "application/octet-stream", backup)
+                val savedAt = if (copy is SinkResult.Success) {
+                    keepBackup = false
+                    copy.actualRelativePath
+                } else {
+                    backup.absolutePath
+                }
+                return SinkResult.Failure("$reason（恢复失败，原文件备份：$savedAt）")
+            }
             return SinkResult.Success(rel, docUri.toString())
-        } catch (e: Exception) {
-            if (!opened) {
-                // The provider refused "wt" (or the document vanished before opening): nothing was
-                // modified. Report an explicit failure; never silently write to another name.
-                return SinkResult.Failure(
-                    "无法覆盖已有文件（provider 不支持 openOutputStream(\"wt\") 或无法打开）：$rel：${describe(e)}"
-                )
-            }
-            // The existing document has been truncated or partially written. Delete it rather than
-            // leaving a half-written file behind.
-            val deleted = runCatching { DocumentsContract.deleteDocument(resolver, docUri) }.getOrDefault(false)
-            if (deleted) {
-                parent.children.remove(name)
-                existingNames.remove(rel)
-            }
-            return SinkResult.Failure(
-                "覆盖写入失败：$rel：${describe(e)}" +
-                    if (deleted) "（原文件已被截断，已删除以避免留下半成品）" else "（原文件已被截断且未能删除）"
-            )
+        } finally {
+            if (!keepBackup) backup.delete()
+        }
+    }
+
+    private fun confirmedMissing(parent: DirectoryNode, name: String): Boolean {
+        val uri = location.childrenUri(parent.documentId)
+        return try {
+            resolver.query(uri, arrayOf(Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val column = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
+                if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+                    cursor.extras.containsKey(DocumentsContract.EXTRA_ERROR)) return false
+                while (cursor.moveToNext()) {
+                    if (cursor.isNull(column) || cursor.getString(column) == name) return false
+                }
+                true
+            } ?: false
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -246,9 +286,9 @@ internal class SafTreeSink private constructor(
         return node
     }
 
-    private fun writeNewDocument(uri: Uri, sourceFile: File) {
-        val output = resolver.openOutputStream(uri, "w")
-            ?: throw IOException("openOutputStream(\"w\") 返回 null")
+    private fun writeDocument(uri: Uri, sourceFile: File, mode: String) {
+        val output = resolver.openOutputStream(uri, mode)
+            ?: throw IOException("openOutputStream(\"$mode\") 返回 null")
         output.use { out ->
             sourceFile.inputStream().use { input -> input.copyTo(out, COPY_BUFFER_BYTES) }
             out.flush()
@@ -332,12 +372,17 @@ internal class SafTreeSink private constructor(
         fun open(
             resolver: ContentResolver,
             treeUri: Uri,
+            backupDir: File,
+            inputs: List<Uri> = emptyList(),
             shouldContinue: () -> Boolean = { true },
         ): SafTreeSink {
             val location = TreeLocation(treeUri)
             val existing = LinkedHashSet<String>()
             val directories = LinkedHashMap<String, DirectoryNode>()
-            val sink = SafTreeSink(resolver, location, existing, directories)
+            // A plain document URI and a tree-grant URI may point to the same input.
+            val inputIds = inputs.asSequence().filter { it.authority == treeUri.authority }
+                .mapNotNull { runCatching { DocumentsContract.getDocumentId(it) }.getOrNull() }.toSet()
+            val sink = SafTreeSink(resolver, location, existing, directories, backupDir, inputIds)
             sink.enumerate("", location.rootDocumentId, 0, shouldContinue)
             return sink
         }

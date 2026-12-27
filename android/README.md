@@ -218,8 +218,8 @@ lifecycleScope.launch {
 - 支持扩展名仅 `ncm`、`mp3`、`flac`（忽略大小写）。`.lrc` 只用于配对，不会成为轨道；`.wav`、图片、文本等忽略。
 - `SourceTrack.id` = 该 URI 字符串的 SHA-256 十六进制（64 字符）；`TrackPreview.trackId` 与 `TrackStarted.track.id`、`TrackResult.track.id` 一致。
 - `sizeBytes` 优先来自 `OpenableColumns.SIZE`，否则用 `openAssetFileDescriptor` 的 length，再否则 `-1`（未知）。`-1` 时转换阶段的缓存空间检查改为在暂存后按实际大小检查。
-- `importFiles` 用“父文档 ID”区分目录，只把同目录（或父级未知）的 `.lrc` 配对；`importTree` 按目录配对、大小写不敏感；多个候选时取字典序最小者，结果确定。
-- 源文件不会被修改或删除；不复制整批文件到缓存。
+- `importFiles` 按 `file://` 父目录或同一提供方的路径型文档 ID 配对歌词。父目录未知时，只接受同一提供方、父目录也未知且同名候选唯一的歌词。`importTree` 在 `Dispatchers.IO` 扫描并按目录配对，主名忽略大小写。
+- 同一提供方下，禁止覆盖与本批次源音频或源歌词具有相同文档 ID 的文件。不同提供方可能指向相同文件，建议选择独立输出目录。
 
 ### 4.2 转换流水线（每个轨道）
 
@@ -236,14 +236,14 @@ lifecycleScope.launch {
 - 树在转换开始时由 `SafTreeSink.open` 枚举一次：递归列出所有文件（不只是音频），相对路径统一 `/` 分隔（根下 `Song.flac`，子目录 `Album/Disc/Song.flac`），不安全的显示名（含 `/`、`\`、控制字符、`.`、`..`）被忽略。**`existingNames` 包含输出树内所有已存在文件**（含无关文件、原有 `.lrc`）并传给 bridge。
 - 每提交一个音频（及 sidecar）后，把**实际**相对路径加回集合；下一轨道的 bridge 请求能看到更新后的集合。provider 自动改名时加入的是改名后的实际路径。
 - 名称决策由 Python bridge 基于 `existingNames` 完成（与桌面 `resolve_conflict_name` 一致；`rename` 为 `song.flac → song (1).flac`；sidecar 冲突也由 bridge 处理：`rename` 会同时避开已有 `.lrc` 并改名，`skip` 在确实要写 `.lrc` 而目标已存在时整体跳过）。Kotlin 侧按策略执行写入语义：
-  - **`OVERWRITE`**：`existingNames` 表明音频已存在时，对已有文档 `openOutputStream(docUri, "wt")` 覆盖；若 provider 拒绝 `"wt"` 或无法打开，返回 `FAILED` 并在原因中明确写出“无法覆盖已有文件（provider 不支持 openOutputStream("wt") 或无法打开）……”，**不会静默改名**或退化为新建。若打开后写入失败，已有文档可能已被截断，此时尝试 `deleteDocument` 以避免留下半成品（删除成功/失败都会写进原因）；若 `openOutputStream` 本身失败，原文件保持不动。枚举后目标消失则由 `Missing` 回退为按原名新建。
+  - **`OVERWRITE`**：先将已有文档备份至应用私有目录，再以 `wt` 原地覆盖。需要额外容纳一个旧文件的空间；备份或打开失败时中止。若写入失败，尝试恢复原内容，不删除原文档。若恢复也失败，优先把 `.bak` 保存到目标目录，否则保留在 `noBackupFilesDir/overwrite`，具体位置见 `reason`。如备份时发现目标已消失，重新列出父目录确认后才按原名新建。
   - **`RENAME`**：bridge 已给出不冲突的新名字；Kotlin 新建文档。若发现目标意外仍存在（竞态或集合不同步），返回 `FAILED`（不覆盖）。若 provider 自己把新文件改名（例如返回 `song (3).flac`），以实际名为准返回，sidecar 也跟随实际主名（`song (3).lrc`）。
-  - **`SKIP`**：bridge 返回 `skipped` 时不产生任何写入。若在 bridge 判定后被并发写入抢先、provider 把新文件自动改名，则删除刚创建的文件并返回 `SKIPPED`。
+  - **`SKIP`**：已有目标直接跳过。并发写入导致新文档被自动改名时，删除新副本后返回 `SKIPPED`；若删除失败则返回 `FAILED`，并提示剩余副本的文件名。
   - **sidecar 兜底**：在 `RENAME`/`SKIP` 下若 sidecar 目标已存在（bridge 未避开时的竞态兜底），在写音频**之前**返回 `FAILED`，避免出现音频/歌词不一致；`OVERWRITE` 下 sidecar 存在则覆盖。sidecar 写入失败或 provider 把 `.lrc` 改成不匹配的名字（此时删除该 `.lrc`）不会删除已成功写入的音频，而是将结果降为 `PARTIAL` 并附原因。
 - 目录：输出所需父目录（`baseRelDir` 与模板里的 `/` 段）按需通过 `DocumentsContract.createDocument(..., MIME_TYPE_DIR, name)` 创建；若某段路径被同名文件占用则返回 `FAILED`。provider 把目录改名时放弃写入并 `FAILED`。
 - 新建文件：`DocumentsContract.createDocument` 后 `openOutputStream(uri, "w")` 流式写入（64 KiB buffer），写完查询实际 `DISPLAY_NAME`；写失败会 `deleteDocument` 刚创建的文件（能删则删）。不把整个文件读入 Kotlin 内存。
 - 全部 SAF 操作直接走 `DocumentsContract` + `ContentResolver`，不依赖 `DocumentFile` 包装、不需要存储权限。
-- 布局说明：输出树中不会出现缓存目录或临时文件；只有最终音频与（可选）`.lrc`。
+- 正常情况下输出树只有最终音频与可选的 `.lrc`。恢复原文件或清理副本失败时，前端应展示完整的 `reason`，方便用户找到保留的文件。
 
 ### 4.4 不做 / 限制
 
@@ -277,6 +277,7 @@ lifecycleScope.launch {
 - `BackendPreviewInstrumentedTest`：NCM 预览（仅 header 前缀）返回标签与降采样封面；MP3 NCM 夹具；截断/伪 NCM 回退；不可读 URI 不抛异常；MP3/FLAC 经 `MediaMetadataRetriever` 读取空白音频回退与转换产物（标签 + 内嵌封面）；单例与 Python 启动。
 - `BridgeInstrumentedTest`：真实 Chaquopy 上 `preview_ncm` 的 `need_more` 多次收敛循环；`convert` 的 rename/skip/overwrite + sidecar；MP3 输出；损坏 NCM → `failed`、非 NCM → `skipped`。
 - `BackendImportInstrumentedTest`：`importTree` 递归/排序/配对/过滤/尺寸/不写缓存；`importFiles` 同目录配对、去重、`file://` 兼容、不可读 URI 忽略；无效 tree URI 返回空；单个文档 URI 当文件夹。
+- `SafWritesInstrumentedTest`：覆盖成功、拒绝打开、写入失败回滚、回滚失败保留备份、源文件保护、目标消失、跳过时清理失败。
 - `BackendSafConversionInstrumentedTest`：端到端两轨（FLAC+MP3）转换到 SAF 树：目录保留、模板文件名、sidecar 内容、源文件不变、提交产物可就地预览（标签+封面）、汇总与缓存清理；`RENAME` 保留旧文件并写编号副本；`SKIP` 不写任何输出；`OVERWRITE` 原地替换音频与 sidecar；provider 拒绝 `"wt"` 显式失败且原文件不动；sidecar 创建失败 → `PARTIAL`；模板子目录创建；取消（不提交当前文件、缓存清理）；`keepDirectoryStructure=false` 写到树根。
 
 ### 5.3 本次实现的实际验证结果

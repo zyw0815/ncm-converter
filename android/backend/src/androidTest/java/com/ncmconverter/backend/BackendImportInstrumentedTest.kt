@@ -2,9 +2,13 @@ package com.ncmconverter.backend
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -148,6 +152,28 @@ class BackendImportInstrumentedTest {
         )
         assertTrue("ignored should be empty: $ignored", ignored.isEmpty())
         assertTrue(Fixtures.backendCacheDir(context).listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun importTree_yieldsToTheMainLooper() = runBlocking {
+        TestDocumentsProvider.writeText(context, "sample.mp3", "sample")
+        withContext(Dispatchers.Main) {
+            var handled = false
+            Handler(Looper.getMainLooper()).post { handled = true }
+            val tracks = backend.importTree(TestDocumentsProvider.treeUri())
+            assertEquals(1, tracks.size)
+            assertTrue("importTree blocked the main looper", handled)
+        }
+    }
+
+    @Test
+    fun importFiles_matchesFileUrisInTheSameDirectory() = runBlocking {
+        val other = TestDocumentsProvider.writeText(context, "A/song.lrc", "A")
+        val mine = TestDocumentsProvider.writeText(context, "B/song.lrc", "B")
+        val song = TestDocumentsProvider.writeText(context, "B/song.mp3", "sample")
+        val track = backend.importFiles(listOf(song, mine, other).map { Uri.fromFile(it) }).single()
+        assertEquals(Uri.fromFile(mine), track.lyricUri)
+        assertNull(backend.importFiles(listOf(song, other).map { Uri.fromFile(it) }).single().lyricUri)
     }
 
     @Test

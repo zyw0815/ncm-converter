@@ -84,7 +84,12 @@ class NcmBackend private constructor(context: Context) {
             cacheRoot = cacheRoot,
             stager = AndroidTrackStager(resolver, byId),
             openTree = { shouldContinue ->
-                SafTreeSink.open(resolver, request.outputTreeUri, shouldContinue)
+                SafTreeSink.open(
+                    resolver, request.outputTreeUri,
+                    backupDir = File(appContext.noBackupFilesDir, "overwrite"),
+                    inputs = tracks.flatMap { listOfNotNull(it.uri, it.lyricUri) },
+                    shouldContinue = shouldContinue,
+                )
             },
             availableBytes = { dir ->
                 runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)

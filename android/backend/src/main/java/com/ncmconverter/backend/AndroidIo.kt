@@ -82,12 +82,18 @@ internal fun guessDisplayName(uri: Uri): String? {
     return name.takeIf { it.isNotEmpty() }
 }
 
-private fun parentDocumentKey(uri: Uri): String? = try {
-    val docId = DocumentsContract.getDocumentId(uri)
-    val parent = if (docId.contains('/')) docId.substringBeforeLast('/') else docId.substringBefore(':', "") + ":"
-    "${uri.authority}|$parent"
-} catch (_: Exception) {
-    null
+private fun parentDocumentKey(uri: Uri): String? {
+    if (uri.scheme == ContentResolver.SCHEME_FILE) {
+        return uri.path?.let { File(it).parent }?.let { "file:$it" }
+    }
+    val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull() ?: return null
+    // Some providers use opaque IDs. Only infer a parent for path-like IDs.
+    val parent = when {
+        '/' in id -> id.substringBeforeLast('/')
+        ':' in id -> id.substringBefore(':') + ":"
+        else -> return null
+    }
+    return "${uri.authority}|$parent"
 }
 
 internal fun queryOpenableFile(resolver: ContentResolver, uri: Uri): QueriedFile? {
@@ -181,12 +187,16 @@ internal class TrackImporter(private val resolver: ContentResolver) {
     private fun pickLyric(audio: Entry, lyrics: List<Entry>): Entry? {
         if (lyrics.isEmpty()) return null
         val audioParent = audio.file.parentKey
-        val candidates = if (audioParent == null) {
-            lyrics
-        } else {
-            lyrics.filter { it.file.parentKey == null || it.file.parentKey == audioParent }
+        val candidates = lyrics.filter {
+            it.uri.scheme == audio.uri.scheme && it.uri.authority == audio.uri.authority &&
+                it.file.parentKey == audioParent
         }
-        if (candidates.isEmpty()) return null
+        if (audioParent == null) {
+            // Never guess between several same-stem lyrics with unknown parents.
+            return candidates.distinctBy { it.uri }.singleOrNull {
+                FileNames.stemOf(it.file.displayName).equals(FileNames.stemOf(audio.file.displayName), ignoreCase = true)
+            }
+        }
         val matchedName = FileNames.matchLrcByName(
             audio.file.displayName,
             candidates.map { it.file.displayName },
@@ -201,12 +211,12 @@ internal class TrackImporter(private val resolver: ContentResolver) {
      * displayName) with case-insensitive primary ordering. Adjacent same-stem `.lrc` files in the
      * same directory are paired. Unreadable sub-directories are skipped with a warning.
      */
-    suspend fun importTree(treeUri: Uri): List<SourceTrack> {
+    suspend fun importTree(treeUri: Uri): List<SourceTrack> = withContext(Dispatchers.IO) {
         val location = try {
             TreeLocation(treeUri)
         } catch (e: Exception) {
             Log.w(tag, "importTree: invalid tree URI $treeUri: ${e.message}")
-            return emptyList()
+            return@withContext emptyList()
         }
         val audios = ArrayList<TreeAudio>()
         val lyricsByDir = HashMap<String, MutableList<TreeLyric>>()
@@ -287,7 +297,7 @@ internal class TrackImporter(private val resolver: ContentResolver) {
                 { it.displayName },
             )
         )
-        return tracks
+        tracks
     }
 
     private fun queryChildren(uri: Uri): Cursor? {
