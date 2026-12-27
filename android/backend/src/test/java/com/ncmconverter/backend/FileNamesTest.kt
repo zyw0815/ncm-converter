@@ -166,7 +166,10 @@ class FileNamesTest {
     fun mimeTypes_byExtensionAndFormat() {
         assertEquals("audio/flac", FileNames.mimeTypeFor("Album/song.flac"))
         assertEquals("audio/mpeg", FileNames.mimeTypeFor("Album/song.mp3"))
-        assertEquals("text/plain", FileNames.mimeTypeFor("Album/song.lrc"))
+        // Sidecar .lrc uses a generic binary MIME so real SAF providers keep the exact name
+        // (text/plain gets ".txt" appended by ExternalStorageProvider).
+        assertEquals("application/octet-stream", FileNames.mimeTypeFor("Album/song.lrc"))
+        assertEquals("application/octet-stream", FileNames.MIME_LYRICS)
         assertEquals("audio/mp4", FileNames.mimeTypeFor("Album/song.m4a"))
         assertEquals("audio/ogg", FileNames.mimeTypeFor("Album/song.ogg"))
         assertEquals("audio/wav", FileNames.mimeTypeFor("Album/song.wav"))

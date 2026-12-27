@@ -115,6 +115,17 @@ enum class TrackStatus {
  * @property embedLyrics whether lyrics should be written at all (local paired `.lrc`, or online
  *   lookup when the NCM metadata has a `musicId`). Disable to avoid any network access.
  * @property lyricsMode EMBED or SIDECAR; only meaningful when [embedLyrics] is `true`.
+ * @property toWav decode the audio (NCM/MP3/FLAC) to a real PCM WAV file on-device instead of
+ *   exporting FLAC/MP3. The output extension is always `.wav`, naming/conflicts/templates are
+ *   resolved against the `.wav` target (and its `.lrc` sibling), lyrics are forced to a sidecar
+ *   `.lrc` (never embedded) and no tags/cover are embedded. Audio formats other than FLAC/MP3, or
+ *   decoding failures, produce [TrackStatus.FAILED] without leaving a broken file.
+ * @property deleteSource when `true`, delete the source audio document and its paired
+ *   [SourceTrack.lyricUri] after a track finishes as [TrackStatus.OK]. Tracks that end as
+ *   [TrackStatus.PARTIAL], [TrackStatus.SKIPPED] or [TrackStatus.FAILED] keep their source. A
+ *   deletion failure downgrades the result to [TrackStatus.PARTIAL] with a reason containing
+ *   `原文件删除失败：…`. On success the OK reason gets an informational note:
+ *   `已删除原文件及同名 LRC` (or `已删除原文件` when there was no paired lyric).
  */
 data class ConversionOptions(
     val template: String = DEFAULT_TEMPLATE,
@@ -122,6 +133,8 @@ data class ConversionOptions(
     val keepDirectoryStructure: Boolean = true,
     val embedLyrics: Boolean = true,
     val lyricsMode: LyricsMode = LyricsMode.EMBED,
+    val toWav: Boolean = false,
+    val deleteSource: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_TEMPLATE = "{歌手} - {标题}"

@@ -168,7 +168,8 @@ class OutputCommitterTest {
         assertNull(committed.sidecarFailureReason)
         assertEquals(2, sink.createCalls)
         assertEquals(setOf("Album/Disc/song.flac", "Album/Disc/song.lrc"), sink.existingNames)
-        assertEquals("text/plain", sink.createdMimeTypes["Album/Disc/song.lrc"])
+        // Generic binary MIME preserves the exact .lrc name on real SAF providers.
+        assertEquals("application/octet-stream", sink.createdMimeTypes["Album/Disc/song.lrc"])
         assertEquals("[00:00.00]new-lyric", sink.content("Album/Disc/song.lrc"))
     }
 

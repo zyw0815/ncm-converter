@@ -3,11 +3,13 @@ package com.ncmconverter.backend
 import android.content.Context
 import android.net.Uri
 import android.os.StatFs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -21,17 +23,21 @@ import java.io.File
  *  - [importFiles], [importTree] and [preview] are `suspend` and run on `Dispatchers.IO`.
  *  - [convert] returns a cold [Flow]; each collection runs on `Dispatchers.IO` and is serialized
  *    with a [Mutex] shared by this backend instance (one conversion at a time).
+ *  - [sortTitleIndices] and [listOutputFiles] are `suspend` and run on `Dispatchers.IO`.
+ *  - [downloadLyrics] returns a cold [Flow] that runs on `Dispatchers.IO`.
  *
  * All conversion business errors are reported through [TrackResult.status] / [TrackResult.reason];
  * `convert` never throws them. [preview] never throws for bad input: it falls back to filename
  * based metadata with `format = "?"` (NCM) or the file extension (MP3/FLAC) and logs the failure.
+ * [sortTitleIndices] falls back to the original order on bridge/Python errors. [listOutputFiles]
+ * throws a readable exception when the tree cannot be read. [downloadLyrics] reports business
+ * failures through [LyricsDownloadEvent.Failed] and never throws them.
  */
-class NcmBackend private constructor(context: Context) {
+class NcmBackend internal constructor(context: Context, private val bridge: NcmBridge) {
 
     private val appContext: Context = context.applicationContext ?: context
     private val resolver = appContext.contentResolver
     private val mutex = Mutex()
-    private val bridge: NcmBridge = ChaquopyBridge(appContext)
     private val cacheRoot = File(appContext.cacheDir, CACHE_DIR_NAME)
     private val importer = TrackImporter(resolver)
     private val previewLoader = TrackPreviewLoader(appContext, bridge, cacheRoot)
@@ -62,6 +68,60 @@ class NcmBackend private constructor(context: Context) {
      * into a filename-based fallback preview; this function does not throw business errors.
      */
     suspend fun preview(track: SourceTrack): TrackPreview = previewLoader.load(track)
+
+    /**
+     * Sorts [titles] with the desktop ordering rules (`core/title_sort.py`: symbols, digits,
+     * Latin case, Kana, Cyrillic, CJK pinyin, other) via the Python bridge and returns the
+     * original indices in sorted order. Equal titles keep their original relative order (stable).
+     *
+     * Never throws for sorting problems: a bridge/Python/protocol failure falls back to the
+     * original order (`titles.indices`). An empty list returns an empty list.
+     */
+    suspend fun sortTitleIndices(titles: List<String>): List<Int> =
+        withContext(Dispatchers.IO) { TitleSorter(bridge).sort(titles) }
+
+    /**
+     * Lists every file inside the SAF tree [treeUri] as `/`-separated paths relative to the tree
+     * root, sorted, files only (directories are descended into but not returned).
+     *
+     * @throws Exception with a readable Chinese message when the tree grant is missing or the
+     *   provider cannot be read (e.g. `没有输出目录的访问权限，请重新选择输出目录`).
+     */
+    suspend fun listOutputFiles(treeUri: Uri): List<String> =
+        withContext(Dispatchers.IO) { OutputFileLister.list(resolver, treeUri) }
+
+    /**
+     * Downloads lyrics for a public NetEase song or playlist as standalone `.lrc` files into the
+     * user-granted `LRC` folder (SAF: [LyricsDownloadRequest.destinationTreeUri] is normally the
+     * `Music` tree; the backend creates/uses `<tree>/LRC/`). No storage permission is needed and
+     * API 26+ is supported.
+     *
+     * Events: a missing destination (or an unusable tree URI / lost grant) →
+     * [LyricsDownloadEvent.Failed] without any network call (`请先选择歌词下载目录，建议选择 Music
+     * 文件夹。` when [LyricsDownloadRequest.destinationTreeUri] is `null`); invalid input →
+     * [LyricsDownloadEvent.Failed] with `请输入与所选类型对应的 ID 或网易云分享网址。`; otherwise
+     * one [LyricsDownloadEvent.Progress] per processed song and a final
+     * [LyricsDownloadEvent.Completed] (or [LyricsDownloadEvent.Failed] if the lookup fails before
+     * any song is processed). Existing files (matched by `[id].lrc`) are skipped. Cancelling the
+     * collecting coroutine stops between songs without leaving a partial file; see
+     * [LyricsDownloadEvent].
+     */
+    fun downloadLyrics(request: LyricsDownloadRequest): Flow<LyricsDownloadEvent> = flow {
+        // No destination folder: fail fast, before validation or any network lookup.
+        val destinationError = lyricsDestinationError(request)
+        if (destinationError != null) {
+            emit(LyricsDownloadEvent.Failed(destinationError))
+            return@flow
+        }
+        val sink = try {
+            SafLyricsSink(resolver, request.destinationTreeUri!!)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            emit(LyricsDownloadEvent.Failed(describeThrowable(t)))
+            return@flow
+        }
+        LyricsDownloader(bridge, sink).download(request).collect { emit(it) }
+    }.flowOn(Dispatchers.IO)
 
     /**
      * Converts [request]'s tracks one at a time and emits [ConversionEvent]s. The returned flow is
@@ -95,6 +155,8 @@ class NcmBackend private constructor(context: Context) {
                 runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(Long.MAX_VALUE)
             },
             mutex = mutex,
+            wavTranscoder = MediaCodecWavTranscoder(),
+            deleteSource = AndroidSourceDeleter(resolver, byId),
         )
         val inputs = tracks.map { it.toInput() }
         engine.convert(EngineRequest(inputs, request.options)).collect { event ->
@@ -148,7 +210,7 @@ class NcmBackend private constructor(context: Context) {
             instance?.let { return it }
             val appContext = context.applicationContext ?: context
             return synchronized(this) {
-                instance ?: NcmBackend(appContext).also { instance = it }
+                instance ?: NcmBackend(appContext, defaultBridge(appContext)).also { instance = it }
             }
         }
     }

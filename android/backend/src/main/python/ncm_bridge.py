@@ -8,21 +8,56 @@ import json
 import os
 import posixpath
 import sys
+import uuid
 
 try:
     from core.converter import convert_file
+    from core.formats import detect_format
+    from core.lyrics import read_lyrics
     from core.metadata import extract_tags
     from core.naming import conflict_suffix_name, normalize_relative_dir, render_name
-    from core.ncm import NcmNeedMoreData, NotNcmError, parse_ncm_header
+    from core.ncm import (
+        NcmNeedMoreData,
+        NotNcmError,
+        iter_decrypted_chunks,
+        parse_ncm_header,
+        read_ncm_header,
+    )
+    from core.metadata import read_audio_tags
+    from core.online_lyrics import (
+        LyricsLookupError,
+        NeteaseLyricsClient,
+        _SAVED_ID,
+        _filename,
+        parse_music_input,
+    )
+    from core.title_sort import title_sort_key
 except ImportError:  # 允许直接按文件路径加载 bridge（桌面调试/测试）
     _HERE = os.path.dirname(os.path.abspath(__file__))
     _REPO_ROOT = os.path.abspath(os.path.join(_HERE, "..", "..", "..", "..", ".."))
     if os.path.isdir(os.path.join(_REPO_ROOT, "core")) and _REPO_ROOT not in sys.path:
         sys.path.insert(0, _REPO_ROOT)
     from core.converter import convert_file
+    from core.formats import detect_format
+    from core.lyrics import read_lyrics
     from core.metadata import extract_tags
     from core.naming import conflict_suffix_name, normalize_relative_dir, render_name
-    from core.ncm import NcmNeedMoreData, NotNcmError, parse_ncm_header
+    from core.ncm import (
+        NcmNeedMoreData,
+        NotNcmError,
+        iter_decrypted_chunks,
+        parse_ncm_header,
+        read_ncm_header,
+    )
+    from core.metadata import read_audio_tags
+    from core.online_lyrics import (
+        LyricsLookupError,
+        NeteaseLyricsClient,
+        _SAVED_ID,
+        _filename,
+        parse_music_input,
+    )
+    from core.title_sort import title_sort_key
 
 
 def _dumps(payload: dict) -> str:
@@ -96,17 +131,18 @@ def _prune_empty_dirs(start_dir: str, out_dir: str, remove_out_dir: bool) -> Non
         current = parent
 
 
-def _base_rel_path(template: str, base_rel_dir: str, res, source: str) -> str:
+def _render_rel_path(template: str, base_rel_dir: str, title: str, artist: str,
+                     album: str, source: str, fmt: str) -> str:
     """复现 core.converter._render_rel_path：冲突决策前的输出相对名（'/' 分隔）。
 
-    res.artist 已是核心对 artists 的 ", " 拼接，render_name 对 [res.artist] 的结果相同。
+    artist 已是核心对 artists 的 ", " 拼接，render_name 对 [artist] 的结果相同。
     """
     rel_dir = normalize_relative_dir(base_rel_dir)
-    if res.title:
+    if title:
         tags = {
-            "title": res.title,
-            "artists": [res.artist] if res.artist else [],
-            "album": res.album,
+            "title": title,
+            "artists": [artist] if artist else [],
+            "album": album,
         }
         name = render_name(template, tags)
     else:
@@ -114,7 +150,11 @@ def _base_rel_path(template: str, base_rel_dir: str, res, source: str) -> str:
     if os.sep != "/":
         name = name.replace(os.sep, "/")
     rel = f"{rel_dir}/{name}" if rel_dir else name
-    return rel + "." + res.fmt
+    return rel + "." + fmt
+
+
+def _base_rel_path(template: str, base_rel_dir: str, res, source: str) -> str:
+    return _render_rel_path(template, base_rel_dir, res.title, res.artist, res.album, source, res.fmt)
 
 
 def _reconcile_sidecar_conflict(res, resp, conflict, existing_names, template,
@@ -271,6 +311,216 @@ def preview_ncm(path: str, cover_out: str) -> str:
     return _dumps(payload)
 
 
+# ---------------------------------------------------------------------------
+# WAV mode（toWav=true）
+#
+# 命名/冲突/保留目录/模板/歌词仍由这里按 `.wav` + 同名 `.lrc` 决策；bridge 只负责解密 NCM
+# 到本地 FLAC/MP3 并把 sidecar 写到本地输出目录。真正的 PCM 解码与 WAV 写出由 Kotlin
+# （MediaExtractor + MediaCodec）完成。WAV 模式强制外嵌歌词，不内嵌标签/封面。
+# ---------------------------------------------------------------------------
+
+
+def _wav_failed_response(reason: str, title: str = "", artist: str = "",
+                         album: str = "", status: str = "failed") -> dict:
+    resp = _failed_response(reason)
+    resp["status"] = status
+    resp["title"] = title or ""
+    resp["artist"] = artist or ""
+    resp["album"] = album or ""
+    resp["fmt"] = "wav"
+    resp["wavSourcePath"] = None
+    return resp
+
+
+def _inspect_wav_source(source: str):
+    """读取 WAV 模式所需的标签与源音频格式。
+
+    返回 (meta, error)：meta 含 title/artist/album/fmt/song_id；
+    error 为 None 或 (status, reason)，status ∈ {"failed", "skipped"}。
+    """
+    meta = {"title": "", "artist": "", "album": "", "fmt": "", "song_id": None}
+    low = source.lower()
+    if low.endswith((".mp3", ".flac")):
+        ext = "flac" if low.endswith(".flac") else "mp3"
+        try:
+            with open(source, "rb") as handle:
+                head = handle.read(16)
+        except OSError as exc:
+            return meta, ("failed", f"无法读取文件：{exc}")
+        fmt = detect_format(head, ext)
+        meta["fmt"] = fmt
+        if fmt not in ("flac", "mp3"):
+            return meta, ("failed", f"不支持转换为 WAV 的音频格式：{fmt}（仅支持 FLAC 与 MP3）")
+        tags, _cover = read_audio_tags(source)
+        meta["title"] = tags.get("title") or ""
+        meta["artist"] = ", ".join(str(a) for a in tags.get("artists") or [])
+        meta["album"] = tags.get("album") or ""
+        return meta, None
+
+    try:
+        stream = open(source, "rb")
+    except OSError as exc:
+        return meta, ("failed", f"无法读取文件：{exc}")
+    with stream:
+        try:
+            header = read_ncm_header(stream)
+        except NotNcmError:
+            return meta, ("skipped", "非 NCM 文件，已跳过")
+        except Exception as exc:
+            return meta, ("failed", f"文件损坏或格式异常：{exc}")
+        if not isinstance(header.metadata, dict):
+            return meta, ("failed", "文件损坏或格式异常：metadata 不是 JSON 对象")
+        try:
+            tags = extract_tags(header.metadata)
+        except Exception as exc:
+            return meta, ("failed", f"文件损坏或格式异常：{exc}")
+        declared = header.metadata.get("format", "")
+        if not isinstance(declared, str):
+            declared = ""
+        meta["title"] = tags.get("title") or ""
+        meta["artist"] = ", ".join(str(a) for a in tags.get("artists") or [])
+        meta["album"] = tags.get("album") or ""
+        meta["song_id"] = header.metadata.get("musicId")
+        chunks = iter_decrypted_chunks(stream, header.rc4_key)
+        try:
+            first = next(chunks, b"")
+        except Exception as exc:
+            return meta, ("failed", f"文件损坏或格式异常：{exc}")
+        fmt = detect_format(first, declared)
+        meta["fmt"] = fmt
+        if fmt not in ("flac", "mp3"):
+            return meta, ("failed", f"不支持转换为 WAV 的音频格式：{fmt}（仅支持 FLAC 与 MP3）")
+        return meta, None
+
+
+def _decrypt_ncm_to(source: str, out_dir: str, fmt: str):
+    """把 NCM 解密成本地临时 `<uuid>.<flac|mp3>` 供 Kotlin 解码；返回 (path, error)。"""
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as exc:
+        return None, f"无法创建输出目录：{exc}"
+    tmp_path = os.path.join(out_dir, f".wavsrc-{uuid.uuid4().hex}.{fmt}")
+    try:
+        with open(source, "rb") as stream:
+            header = read_ncm_header(stream)
+            with open(tmp_path, "xb") as out_file:
+                for chunk in iter_decrypted_chunks(stream, header.rc4_key):
+                    out_file.write(chunk)
+    except Exception as exc:
+        _remove_quietly(tmp_path)
+        return None, f"NCM 解密失败：{exc}"
+    if not os.path.isfile(tmp_path) or os.path.getsize(tmp_path) <= 0:
+        _remove_quietly(tmp_path)
+        return None, "文件损坏或格式异常：未解密出音频数据"
+    return tmp_path, None
+
+
+def _convert_wav_request(source: str, out_dir: str, template: str, conflict: str,
+                         base_rel_dir: str, existing_names, embed_lyrics: bool) -> dict:
+    meta, error = _inspect_wav_source(source)
+    if error is not None:
+        status, reason = error
+        return _wav_failed_response(
+            reason, meta["title"], meta["artist"], meta["album"], status=status
+        )
+
+    title, artist, album, fmt = meta["title"], meta["artist"], meta["album"], meta["fmt"]
+    base_rel = _render_rel_path(template, base_rel_dir, title, artist, album, source, "wav")
+    existing = {_normalize_rel(item) for item in existing_names}
+
+    def sidecar_for(rel: str) -> str:
+        return posixpath.splitext(_normalize_rel(rel))[0] + ".lrc"
+
+    # skip 且音频目标已存在：无需联网/解密，直接跳过。
+    if conflict == "skip" and base_rel in existing:
+        return _wav_failed_response(
+            "目标已存在，按设置跳过", title, artist, album, status="skipped"
+        )
+
+    # WAV 强制外嵌歌词（忽略 lyricsMode）；embedLyrics=false 时不写歌词。
+    lyrics = None
+    lookup_error = ""
+    if embed_lyrics:
+        lyrics = read_lyrics(source)
+        song_id = meta["song_id"]
+        if not lyrics and str(song_id or "").isdecimal() and int(song_id) > 0:
+            try:
+                lyrics = NeteaseLyricsClient().song_lyrics(int(song_id))
+            except Exception as exc:
+                lookup_error = f"在线歌词获取失败：{exc}"
+    has_sidecar = bool(lyrics)
+
+    # 冲突决策同时检查 `.wav` 与同名 `.lrc`：rename 取两者都空闲的第一个后缀。
+    if conflict == "overwrite":
+        target_rel = base_rel
+    elif conflict == "skip":
+        if base_rel in existing or (has_sidecar and sidecar_for(base_rel) in existing):
+            return _wav_failed_response(
+                "目标已存在，按设置跳过", title, artist, album, status="skipped"
+            )
+        target_rel = base_rel
+    else:
+        target_rel = ""
+        for i in range(0, 1000):
+            candidate = conflict_suffix_name(base_rel, i)
+            if candidate not in existing and (
+                not has_sidecar or sidecar_for(candidate) not in existing
+            ):
+                target_rel = candidate
+                break
+        if not target_rel:
+            return _wav_failed_response(f"重命名超过上限：{base_rel}", title, artist, album)
+
+    # 解码源：NCM 解密到本地临时文件；MP3/FLAC 直接使用本地暂存源。
+    if source.lower().endswith((".mp3", ".flac")):
+        wav_source = source
+    else:
+        wav_source, decrypt_error = _decrypt_ncm_to(source, out_dir, fmt)
+        if decrypt_error is not None:
+            return _wav_failed_response(decrypt_error, title, artist, album)
+
+    status = "ok"
+    reason_parts = ["已转换为 WAV"]
+    sidecar_path = None
+    sidecar_rel = None
+    target_local = _rel_to_local(out_dir, target_rel)
+    if has_sidecar:
+        sidecar_local = os.path.splitext(target_local)[0] + ".lrc"
+        try:
+            parent = os.path.dirname(sidecar_local)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            with open(sidecar_local, "w", encoding="utf-8") as handle:
+                handle.write(lyrics)
+            sidecar_path = sidecar_local
+            sidecar_rel = sidecar_for(target_rel)
+            reason_parts.append("已生成歌词文件")
+        except OSError as exc:
+            _remove_quietly(sidecar_local)
+            status = "partial"
+            reason_parts.append(f"歌词写入失败：{exc}")
+    elif embed_lyrics:
+        reason_parts.append(lookup_error or "未找到歌词")
+
+    resp = _failed_response("")
+    resp.update({
+        "status": status,
+        "reason": "；".join(part for part in reason_parts if part),
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "fmt": "wav",
+        "special": False,
+        "passthrough": False,
+        "outputPath": "",
+        "outputRelPath": target_rel,
+        "sidecarPath": sidecar_path,
+        "sidecarRelPath": sidecar_rel,
+        "wavSourcePath": wav_source,
+    })
+    return resp
+
+
 def _convert_request(request) -> dict:
     if not isinstance(request, dict):
         return _failed_response("请求必须是 JSON 对象")
@@ -326,6 +576,17 @@ def _convert_request(request) -> dict:
     lyrics_mode = lyrics_mode.strip().lower()
     if lyrics_mode not in ("embed", "sidecar"):
         lyrics_mode = "embed"
+
+    to_wav = request.get("toWav")
+    if to_wav is None:
+        to_wav = False
+    elif not isinstance(to_wav, bool):
+        return _failed_response("toWav 必须是布尔值")
+
+    if to_wav:
+        return _convert_wav_request(
+            source, out_dir, template, conflict, base_rel_dir, existing_names, embed_lyrics
+        )
 
     out_dir_existed = os.path.isdir(out_dir)
     try:
@@ -413,3 +674,142 @@ def convert(request_json: str) -> str:
         return _dumps(_convert_request(request))
     except Exception as exc:
         return _dumps(_failed_response(f"转换异常：{exc}"))
+
+
+# ---------------------------------------------------------------------------
+# 标题排序（复用 core/title_sort.py）
+# ---------------------------------------------------------------------------
+
+
+def sort_title_indices(titles_json: str) -> str:
+    """按桌面排序规则返回原下标顺序；同键稳定（保持原相对顺序）。
+
+    返回 {"status":"ok","indices":[...]} 或 {"status":"error","reason":"..."}。
+    """
+    try:
+        if isinstance(titles_json, (bytes, bytearray)):
+            titles_json = titles_json.decode("utf-8")
+        titles = json.loads(titles_json) if isinstance(titles_json, str) else titles_json
+        if not isinstance(titles, list) or any(not isinstance(t, str) for t in titles):
+            return _dumps({"status": "error", "reason": "titles 必须是字符串数组"})
+        indices = sorted(range(len(titles)), key=lambda i: title_sort_key(titles[i]))
+        return _dumps({"status": "ok", "indices": indices})
+    except Exception as exc:
+        return _dumps({"status": "error", "reason": f"排序失败：{exc}"})
+
+
+# ---------------------------------------------------------------------------
+# 独立歌词下载（复用 core/online_lyrics.py 的输入解析、文件名与跳过规则）
+# ---------------------------------------------------------------------------
+
+
+def _lyrics_plan(request) -> dict:
+    if not isinstance(request, dict):
+        return {"status": "error", "code": "invalid_input", "reason": "请求必须是 JSON 对象"}
+    kind = request.get("kind")
+    value = request.get("input")
+    if kind not in ("song", "playlist"):
+        return {"status": "error", "code": "invalid_input", "reason": "kind 必须是 song 或 playlist"}
+    if not isinstance(value, str):
+        return {"status": "error", "code": "invalid_input", "reason": "input 必须是字符串"}
+    try:
+        item_id = parse_music_input(value, kind)
+    except LyricsLookupError as exc:
+        message = str(exc)
+        code = "lookup_failed" if message.startswith("分享链接解析失败") else "invalid_input"
+        return {"status": "error", "code": code, "reason": message}
+
+    if request.get("validateOnly") is True:
+        # 仅校验输入（旧系统/不可用目标下仍要返回精确的无效输入文案），不查歌单/歌曲资料。
+        return {"status": "ok", "items": []}
+
+    existing_raw = request.get("existingNames")
+    if existing_raw is None:
+        existing_raw = []
+    if not isinstance(existing_raw, (list, tuple)):
+        return {"status": "error", "code": "invalid_input", "reason": "existingNames 必须是字符串数组"}
+    existing_names = set()
+    for name in existing_raw:
+        if not isinstance(name, str):
+            return {"status": "error", "code": "invalid_input", "reason": "existingNames 必须是字符串数组"}
+        existing_names.add(name)
+    existing_ids = set()
+    for name in existing_names:
+        match = _SAVED_ID.search(name)
+        if match:
+            existing_ids.add(int(match.group(1)))
+
+    client = NeteaseLyricsClient()
+    try:
+        ids = [item_id] if kind == "song" else list(dict.fromkeys(client.playlist_song_ids(item_id)))
+    except LyricsLookupError as exc:
+        return {"status": "error", "code": "lookup_failed", "reason": str(exc)}
+    try:
+        details = client.song_details(ids)
+    except LyricsLookupError:
+        details = {}  # 歌曲 ID 仍足以命名文件，与 core.online_lyrics 一致
+
+    items = []
+    for song_id in ids:
+        filename = _filename(song_id, details.get(song_id, {}))
+        skip = song_id in existing_ids or filename in existing_names
+        items.append({"id": int(song_id), "filename": filename, "skip": skip})
+    return {"status": "ok", "items": items}
+
+
+def lyrics_plan(request_json: str) -> str:
+    """解析歌曲/歌单输入并给出逐首文件名与跳过标记，不写文件、不联网保存。
+
+    返回 {"status":"ok","items":[{"id":..,"filename":..,"skip":..}]}，
+    或 {"status":"error","code":"invalid_input"|"lookup_failed","reason":".."}。
+    """
+    try:
+        if isinstance(request_json, (bytes, bytearray)):
+            request_json = request_json.decode("utf-8")
+        if isinstance(request_json, str):
+            try:
+                request = json.loads(request_json)
+            except Exception as exc:
+                return _dumps({
+                    "status": "error", "code": "invalid_input",
+                    "reason": f"请求 JSON 解析失败：{exc}",
+                })
+        else:
+            request = request_json
+        payload = _lyrics_plan(request)
+    except Exception as exc:
+        payload = {"status": "error", "code": "lookup_failed", "reason": f"歌词查询失败：{exc}"}
+    return _dumps(payload)
+
+
+def _lyrics_fetch(song_id) -> dict:
+    try:
+        if isinstance(song_id, bool):
+            raise ValueError("bool")
+        sid = int(song_id)
+    except (TypeError, ValueError):
+        return {"status": "error", "reason": "歌曲 ID 无效"}
+    if sid <= 0:
+        return {"status": "error", "reason": "歌曲 ID 无效"}
+    try:
+        lyrics = NeteaseLyricsClient().song_lyrics(sid)
+    except LyricsLookupError as exc:
+        return {"status": "error", "reason": str(exc)}
+    except Exception as exc:
+        return {"status": "error", "reason": f"歌词获取失败：{exc}"}
+    if not lyrics:
+        return {"status": "missing"}
+    return {"status": "ok", "lyrics": lyrics}
+
+
+def lyrics_fetch(song_id) -> str:
+    """获取单首歌词（原文+译文合并后的 LRC 文本）。
+
+    返回 {"status":"ok","lyrics":".."}、{"status":"missing"} 或
+    {"status":"error","reason":".."}；不向 Kotlin 抛业务异常。
+    """
+    try:
+        payload = _lyrics_fetch(song_id)
+    except Exception as exc:
+        payload = {"status": "error", "reason": f"歌词获取失败：{exc}"}
+    return _dumps(payload)

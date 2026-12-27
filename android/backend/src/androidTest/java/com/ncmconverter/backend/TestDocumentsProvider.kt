@@ -58,6 +58,7 @@ class TestDocumentsProvider : DocumentsProvider() {
         projection: Array<out String>?,
         sortOrder: String?,
     ): Cursor {
+        if (rejectQueries) throw SecurityException("test provider: query permission denied")
         val parent = fileForDoc(parentDocumentId)
         if (!parent.isDirectory) throw FileNotFoundException("not a directory: $parentDocumentId")
         val cursor = MatrixCursor(projection ?: DEFAULT_DOCUMENT_PROJECTION)
@@ -85,7 +86,12 @@ class TestDocumentsProvider : DocumentsProvider() {
         if (displayName in failCreateNames) {
             throw IllegalStateException("simulated create failure for $displayName")
         }
+        // Mirror ExternalStorageProvider/FileUtils.splitFileName: a known MIME type forces its
+        // canonical extension. `text/plain` + "song.lrc" becomes "song.lrc.txt" in reality, which
+        // is why .lrc documents must be created as application/octet-stream (no canonical
+        // extension) to keep the exact display name.
         var name = displayName
+        if (mimeType == "text/plain" && !name.endsWith(".txt")) name = "$name.txt"
         var target = File(parent, name)
         if (target.exists()) {
             if (!autoRename) throw IllegalStateException("already exists: $displayName")
@@ -146,7 +152,7 @@ class TestDocumentsProvider : DocumentsProvider() {
         val isDir = file.isDirectory
         val values = mapOf<String, Any?>(
             Document.COLUMN_DOCUMENT_ID to documentId,
-            Document.COLUMN_DISPLAY_NAME to if (documentId == ROOT_ID) "NCM test tree" else file.name,
+            Document.COLUMN_DISPLAY_NAME to if (documentId == ROOT_ID) rootDisplayName else file.name,
             Document.COLUMN_MIME_TYPE to mimeTypeOf(file),
             Document.COLUMN_SIZE to if (isDir) null else file.length(),
             Document.COLUMN_LAST_MODIFIED to file.lastModified(),
@@ -165,6 +171,7 @@ class TestDocumentsProvider : DocumentsProvider() {
         return when (file.extension.lowercase()) {
             "flac" -> "audio/flac"
             "mp3" -> "audio/mpeg"
+            "wav" -> "audio/wav"
             "lrc", "txt" -> "text/plain"
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
@@ -209,6 +216,14 @@ class TestDocumentsProvider : DocumentsProvider() {
 
         @Volatile
         var rejectDelete: Boolean = false
+
+        /** Make child queries throw [SecurityException] (simulates a lost/denied tree grant). */
+        @Volatile
+        var rejectQueries: Boolean = false
+
+        /** Display name reported for the tree root; lets tests model picking Music or LRC itself. */
+        @Volatile
+        var rootDisplayName: String = "NCM test tree"
 
         @Volatile
         var autoRename: Boolean = true
@@ -259,6 +274,8 @@ class TestDocumentsProvider : DocumentsProvider() {
             rejectWt = false
             failAfterOpenModes = emptySet()
             rejectDelete = false
+            rejectQueries = false
+            rootDisplayName = "NCM test tree"
             autoRename = true
             failCreateNames = mutableSetOf()
         }

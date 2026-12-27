@@ -167,6 +167,17 @@ internal object FileNames {
             .minOrNull()
     }
 
+    /**
+     * MIME type used when creating `.lrc` documents.
+     *
+     * Deliberately generic binary instead of `text/plain`: the real ExternalStorageProvider (SAF)
+     * appends `.txt` to `text/plain` documents whose name does not end in `.txt`, turning
+     * `song.lrc` into `song.lrc.txt` (verified on a real provider; it broke sidecar lyrics and
+     * would break the `[id].lrc` skip rule). With `application/octet-stream` the provider keeps
+     * the exact `.lrc` display name. MediaStore shows the same rule (probe on API 36).
+     */
+    const val MIME_LYRICS = "application/octet-stream"
+
     /** MIME type for a document created in the output tree. */
     fun mimeTypeFor(relativePath: String, format: String = ""): String {
         val ext = extensionOf(relativePath).ifEmpty { format.lowercase(Locale.ROOT) }
@@ -176,7 +187,7 @@ internal object FileNames {
             "m4a", "mp4" -> "audio/mp4"
             "ogg", "oga" -> "audio/ogg"
             "wav" -> "audio/wav"
-            "lrc" -> "text/plain"
+            "lrc" -> MIME_LYRICS
             else -> "application/octet-stream"
         }
     }

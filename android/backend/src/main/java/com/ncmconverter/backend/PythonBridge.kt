@@ -5,15 +5,7 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 
-/**
- * The two Python entry points defined by `android/backend/src/main/python/ncm_bridge.py`.
- * Transport / initialisation errors are allowed to propagate as exceptions; [ConversionEngine]
- * and [TrackPreviewLoader] catch them and turn them into failed results / fallback previews.
- */
-internal interface NcmBridge {
-    fun previewNcm(path: String, coverOut: String): String
-    fun convert(requestJson: String): String
-}
+internal fun defaultBridge(context: Context): NcmBridge = ChaquopyBridge(context)
 
 /** Starts Chaquopy Python once per process, from any caller thread. */
 internal object PythonRuntime {
@@ -32,6 +24,15 @@ internal class ChaquopyBridge(private val context: Context) : NcmBridge {
 
     override fun convert(requestJson: String): String =
         call("convert", requestJson)
+
+    override fun sortTitleIndices(titlesJson: String): String =
+        call("sort_title_indices", titlesJson)
+
+    override fun lyricsPlan(requestJson: String): String =
+        call("lyrics_plan", requestJson)
+
+    override fun lyricsFetch(songId: Long): String =
+        call("lyrics_fetch", songId)
 
     private fun call(function: String, vararg args: Any): String {
         PythonRuntime.ensureStarted(context)

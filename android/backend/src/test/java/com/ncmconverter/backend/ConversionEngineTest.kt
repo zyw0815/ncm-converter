@@ -162,7 +162,7 @@ class ConversionEngineTest {
         assertEquals(
             setOf(
                 "sourcePath", "outDir", "template", "conflict",
-                "baseRelDir", "existingNames", "embedLyrics", "lyricsMode",
+                "baseRelDir", "existingNames", "embedLyrics", "lyricsMode", "toWav",
             ),
             req.keys().asSequence().toSet(),
         )
@@ -171,6 +171,7 @@ class ConversionEngineTest {
         assertEquals("Album/Disc", req.getString("baseRelDir"))
         assertFalse(req.getBoolean("embedLyrics"))
         assertEquals("sidecar", req.getString("lyricsMode"))
+        assertFalse(req.getBoolean("toWav"))
         assertEquals(setOf("Album/old.flac", "PreExisting/song.flac"), jsonStringSet(req.getJSONArray("existingNames")))
 
         val sourcePath = File(req.getString("sourcePath"))

@@ -1,6 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Test-only: lets manual/instrumented tests reach the real NetEase API. Two runs are
+         possible without it: the host-network validation and all fake-bridge tests. The library
+         itself still declares no permissions; the host app must declare INTERNET for online
+         lyrics (the app module already does). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Test-only DocumentsProvider exposing a cache directory as a SAF tree, so the backend's
          DocumentsContract path can be exercised end-to-end without user interaction.
          DocumentsProvider.attachInfo requires android:exported="true" and protection by

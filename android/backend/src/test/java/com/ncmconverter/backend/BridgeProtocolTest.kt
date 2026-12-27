@@ -26,7 +26,7 @@ class BridgeProtocolTest {
         val request = JSONObject(json)
         val expectedKeys = setOf(
             "sourcePath", "outDir", "template", "conflict",
-            "baseRelDir", "existingNames", "embedLyrics", "lyricsMode",
+            "baseRelDir", "existingNames", "embedLyrics", "lyricsMode", "toWav",
         )
         assertEquals(expectedKeys, request.keys().asSequence().toSet())
         assertEquals("/cache/job/input/Song.ncm", request.getString("sourcePath"))
@@ -36,6 +36,7 @@ class BridgeProtocolTest {
         assertEquals("Album/Disc", request.getString("baseRelDir"))
         assertEquals(true, request.getBoolean("embedLyrics"))
         assertEquals("sidecar", request.getString("lyricsMode"))
+        assertEquals(false, request.getBoolean("toWav"))
         // Sorted for deterministic wire payloads.
         assertEquals(
             listOf("Album/Disc/Old.flac", "Album/Disc/song.lrc", "song.flac"),
@@ -227,6 +228,168 @@ class BridgeProtocolTest {
         assertTrue(options.keepDirectoryStructure)
         assertTrue(options.embedLyrics)
         assertEquals(LyricsMode.EMBED, options.lyricsMode)
+        assertFalse(options.toWav)
+        assertFalse(options.deleteSource)
+    }
+
+    @Test
+    fun buildRequestJson_carriesToWavFlag() {
+        val request = JSONObject(
+            BridgeProtocol.buildRequestJson(
+                sourcePath = "/in/a.ncm",
+                outDir = "/out",
+                template = "{标题}",
+                conflict = "overwrite",
+                baseRelDir = "",
+                existingNames = emptyList(),
+                embedLyrics = true,
+                lyricsMode = "embed",
+                toWav = true,
+            )
+        )
+        assertEquals(true, request.getBoolean("toWav"))
+        // WAV mode still sends the caller's lyricsMode; the bridge forces sidecar itself.
+        assertEquals("embed", request.getString("lyricsMode"))
+    }
+
+    @Test
+    fun parseConvert_wavResponseCarriesWavSourcePath() {
+        val response = BridgeProtocol.parseConvert(
+            """{"status":"ok","reason":"已转换为 WAV；已生成歌词文件","title":"夜曲","artist":"周杰伦",
+                "album":"十一月的萧邦","fmt":"wav","special":false,"passthrough":false,
+                "outputPath":"","outputRelPath":"周杰伦 - 夜曲.wav",
+                "sidecarPath":"/cache/out/周杰伦 - 夜曲.lrc","sidecarRelPath":"周杰伦 - 夜曲.lrc",
+                "wavSourcePath":"/cache/out/.wavsrc-x.flac"}"""
+        )!!
+        assertEquals(TrackStatus.OK, response.status)
+        assertEquals("wav", response.format)
+        assertEquals("周杰伦 - 夜曲.wav", response.outputRelPath)
+        assertEquals("周杰伦 - 夜曲.lrc", response.sidecarRelPath)
+        assertNull(response.outputPath)
+        assertEquals("/cache/out/.wavsrc-x.flac", response.wavSourcePath)
+    }
+
+    @Test
+    fun parseConvert_nonWavResponsesHaveNoWavSourcePath() {
+        val response = BridgeProtocol.parseConvert("""{"status":"ok","outputPath":"/o/a.flac","outputRelPath":"a.flac"}""")!!
+        assertNull(response.wavSourcePath)
+    }
+
+    @Test
+    fun buildSortRequestJson_isAJsonStringArray() {
+        val json = BridgeProtocol.buildSortRequestJson(listOf("夜曲", "Apple", "a\"b", "晴天"))
+        val array = JSONArray(json)
+        assertEquals(4, array.length())
+        assertEquals("夜曲", array.getString(0))
+        assertEquals("Apple", array.getString(1))
+        assertEquals("a\"b", array.getString(2))
+        assertEquals("晴天", array.getString(3))
+    }
+
+    @Test
+    fun parseSortIndices_acceptsOnlyValidPermutations() {
+        assertEquals(listOf(2, 0, 1), BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[2,0,1]}""", 3))
+        assertEquals(emptyList<Int>(), BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[]}""", 0))
+        assertNull("wrong length", BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[0,1]}""", 3))
+        assertNull("duplicate", BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[0,0,1]}""", 3))
+        assertNull("out of range", BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[0,1,3]}""", 3))
+        assertNull("negative", BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[-1,1,2]}""", 3))
+        assertNull("non-numeric", BridgeProtocol.parseSortIndices("""{"status":"ok","indices":[0,"x",2]}""", 3))
+        assertNull("error status", BridgeProtocol.parseSortIndices("""{"status":"error","reason":"boom"}""", 3))
+        assertNull("missing indices", BridgeProtocol.parseSortIndices("""{"status":"ok"}""", 3))
+        assertNull("malformed", BridgeProtocol.parseSortIndices("not json", 3))
+    }
+
+    @Test
+    fun buildLyricsPlanJson_sendsKindInputExistingNamesAndValidateOnly() {
+        val request = JSONObject(
+            BridgeProtocol.buildLyricsPlanJson("playlist", "https://music.163.com/playlist?id=1", listOf("b.lrc", "a.lrc"))
+        )
+        assertEquals("playlist", request.getString("kind"))
+        assertEquals("https://music.163.com/playlist?id=1", request.getString("input"))
+        assertEquals(listOf("a.lrc", "b.lrc"), (request.get("existingNames") as JSONArray).let { array ->
+            (0 until array.length()).map { array.getString(it) }
+        })
+        assertFalse(request.has("validateOnly"))
+
+        val probe = JSONObject(BridgeProtocol.buildLyricsPlanJson("song", "abc", emptyList(), validateOnly = true))
+        assertEquals(true, probe.getBoolean("validateOnly"))
+        assertEquals(0, probe.getJSONArray("existingNames").length())
+    }
+
+    @Test
+    fun parseLyricsPlan_mapsOkItemsAndErrors() {
+        val ok = BridgeProtocol.parseLyricsPlan(
+            """{"status":"ok","items":[{"id":186016,"filename":"晴天 - 周杰伦 [186016].lrc","skip":false},
+                {"id":2,"filename":"x [2].lrc","skip":true}]}"""
+        )
+        ok as BridgeLyricsPlanResult.Ok
+        assertEquals(
+            listOf(
+                LyricsPlanItem(186016L, "晴天 - 周杰伦 [186016].lrc", false),
+                LyricsPlanItem(2L, "x [2].lrc", true),
+            ),
+            ok.items,
+        )
+
+        val empty = BridgeProtocol.parseLyricsPlan("""{"status":"ok","items":[]}""")
+        assertEquals(emptyList<LyricsPlanItem>(), (empty as BridgeLyricsPlanResult.Ok).items)
+
+        assertTrue(
+            BridgeProtocol.parseLyricsPlan("""{"status":"error","code":"invalid_input","reason":"x"}""")
+                is BridgeLyricsPlanResult.InvalidInput
+        )
+        val lookupFailed = BridgeProtocol.parseLyricsPlan(
+            """{"status":"error","code":"lookup_failed","reason":"无法读取歌单；它可能不公开或已失效"}"""
+        ) as BridgeLyricsPlanResult.Failed
+        assertEquals("无法读取歌单；它可能不公开或已失效", lookupFailed.reason)
+        val defaultReason = BridgeProtocol.parseLyricsPlan("""{"status":"error","code":"lookup_failed"}""")
+        assertEquals("歌词查询失败", (defaultReason as BridgeLyricsPlanResult.Failed).reason)
+    }
+
+    @Test
+    fun parseLyricsPlan_rejectsMalformedPayloads() {
+        assertTrue(BridgeProtocol.parseLyricsPlan("not json") is BridgeLyricsPlanResult.Failed)
+        assertTrue(BridgeProtocol.parseLyricsPlan("""{"status":"weird"}""") is BridgeLyricsPlanResult.Failed)
+        assertTrue(BridgeProtocol.parseLyricsPlan("""{}""") is BridgeLyricsPlanResult.Failed)
+        assertTrue(BridgeProtocol.parseLyricsPlan("""{"status":"ok"}""") is BridgeLyricsPlanResult.Failed)
+        // Items with unsafe names / bad ids must not be passed to the sink.
+        assertTrue(
+            BridgeProtocol.parseLyricsPlan("""{"status":"ok","items":[{"id":1,"filename":"../evil.lrc"}]}""")
+                is BridgeLyricsPlanResult.Failed
+        )
+        assertTrue(
+            BridgeProtocol.parseLyricsPlan("""{"status":"ok","items":[{"id":1,"filename":"a/b.lrc"}]}""")
+                is BridgeLyricsPlanResult.Failed
+        )
+        assertTrue(
+            BridgeProtocol.parseLyricsPlan("""{"status":"ok","items":[{"id":0,"filename":"a.lrc"}]}""")
+                is BridgeLyricsPlanResult.Failed
+        )
+        assertTrue(
+            BridgeProtocol.parseLyricsPlan("""{"status":"ok","items":[{"id":1,"filename":""}]}""")
+                is BridgeLyricsPlanResult.Failed
+        )
+        assertTrue(
+            BridgeProtocol.parseLyricsPlan("""{"status":"ok","items":[{"id":1,"filename":"a.lrc"}, 5]}""")
+                is BridgeLyricsPlanResult.Failed
+        )
+    }
+
+    @Test
+    fun parseLyricsFetch_mapsOkMissingAndErrors() {
+        val ok = BridgeProtocol.parseLyricsFetch("""{"status":"ok","lyrics":"[00:00.00]la"}""")
+        assertEquals("[00:00.00]la", (ok as BridgeLyricsFetchResult.Ok).lyrics)
+        assertTrue(BridgeProtocol.parseLyricsFetch("""{"status":"missing"}""") is BridgeLyricsFetchResult.Missing)
+        assertTrue(
+            BridgeProtocol.parseLyricsFetch("""{"status":"ok","lyrics":""}""") is BridgeLyricsFetchResult.Missing
+        )
+        val error = BridgeProtocol.parseLyricsFetch("""{"status":"error","reason":"网易云请求失败：timeout"}""")
+        assertEquals("网易云请求失败：timeout", (error as BridgeLyricsFetchResult.Failed).reason)
+        val defaultError = BridgeProtocol.parseLyricsFetch("""{"status":"error"}""")
+        assertEquals("歌词获取失败", (defaultError as BridgeLyricsFetchResult.Failed).reason)
+        assertTrue(BridgeProtocol.parseLyricsFetch("not json") is BridgeLyricsFetchResult.Failed)
+        assertTrue(BridgeProtocol.parseLyricsFetch("""{"status":"weird"}""") is BridgeLyricsFetchResult.Failed)
     }
 
     @Test

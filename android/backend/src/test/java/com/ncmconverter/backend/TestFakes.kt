@@ -9,10 +9,16 @@ import java.util.Locale
 /** Records bridge requests and lets each test decide how to answer. */
 internal class FakeBridge : NcmBridge {
     val requests: MutableList<JSONObject> = ArrayList()
+    val sortRequests: MutableList<String> = ArrayList()
+    val lyricsPlanRequests: MutableList<JSONObject> = ArrayList()
+    val lyricsFetchIds: MutableList<Long> = ArrayList()
     var convertCalls: Int = 0
         private set
     var onConvert: (JSONObject) -> String = { error("FakeBridge.onConvert not configured") }
     var onPreview: (String, String) -> String = { _, _ -> error("FakeBridge.onPreview not configured") }
+    var onSort: (String) -> String = { error("FakeBridge.onSort not configured") }
+    var onLyricsPlan: (JSONObject) -> String = { error("FakeBridge.onLyricsPlan not configured") }
+    var onLyricsFetch: (Long) -> String = { error("FakeBridge.onLyricsFetch not configured") }
 
     override fun convert(requestJson: String): String {
         convertCalls++
@@ -22,6 +28,22 @@ internal class FakeBridge : NcmBridge {
     }
 
     override fun previewNcm(path: String, coverOut: String): String = onPreview(path, coverOut)
+
+    override fun sortTitleIndices(titlesJson: String): String {
+        sortRequests.add(titlesJson)
+        return onSort(titlesJson)
+    }
+
+    override fun lyricsPlan(requestJson: String): String {
+        val request = JSONObject(requestJson)
+        lyricsPlanRequests.add(request)
+        return onLyricsPlan(request)
+    }
+
+    override fun lyricsFetch(songId: Long): String {
+        lyricsFetchIds.add(songId)
+        return onLyricsFetch(songId)
+    }
 }
 
 internal class FakeStager(
@@ -257,6 +279,123 @@ internal fun failedResponse(reason: String = "文件损坏或格式异常"): Str
     response.put("sidecarPath", JSONObject.NULL)
     response.put("sidecarRelPath", JSONObject.NULL)
     return response.toString()
+}
+
+/**
+ * Stand-in for the bridge's WAV mode (`toWav=true`): resolves the `.wav` target (and `.lrc`
+ * sidecar when [sidecarText] is non-null) against `existingNames` with the same conflict rules as
+ * `ncm_bridge._convert_wav_request`, writes a hidden decode source plus the local sidecar into
+ * `outDir`, and returns the contract JSON including `wavSourcePath`.
+ */
+internal fun defaultWavConvertResponse(
+    request: JSONObject,
+    baseName: String = "song",
+    format: String = "flac",
+    sidecarText: String? = "[00:00.00]la",
+    title: String = "Song",
+    artist: String = "Artist",
+    album: String = "Album",
+    reason: String = "已转换为 WAV",
+): String {
+    val outDir = File(request.getString("outDir"))
+    val baseRelDir = request.optString("baseRelDir", "")
+    val existing = jsonStringSet(request.getJSONArray("existingNames"))
+    val policy = request.optString("conflict", "rename")
+    val baseRel = FileNames.join(baseRelDir, "$baseName.wav")
+    val hasSidecar = sidecarText != null
+
+    fun sidecarFor(rel: String): String = FileNames.sidecarPathFor(rel)
+
+    fun free(candidate: String): Boolean =
+        candidate !in existing && (!hasSidecar || sidecarFor(candidate) !in existing)
+
+    fun candidate(i: Int): String =
+        if (i == 0) baseRel else FileNames.join(baseRelDir, "$baseName ($i).wav")
+
+    val targetRel: String? = when (policy) {
+        "skip" -> if (free(baseRel)) baseRel else null
+        "overwrite" -> baseRel
+        else -> (0..999).firstOrNull { free(candidate(it)) }?.let { candidate(it) }
+    }
+    if (targetRel == null) {
+        val skipped = JSONObject()
+        skipped.put("status", "skipped")
+        skipped.put("reason", "目标已存在，按设置跳过")
+        skipped.put("title", title)
+        skipped.put("artist", artist)
+        skipped.put("album", album)
+        skipped.put("fmt", "wav")
+        skipped.put("special", false)
+        skipped.put("passthrough", false)
+        skipped.put("outputPath", "")
+        skipped.put("outputRelPath", "")
+        skipped.put("sidecarPath", JSONObject.NULL)
+        skipped.put("sidecarRelPath", JSONObject.NULL)
+        skipped.put("wavSourcePath", JSONObject.NULL)
+        return skipped.toString()
+    }
+
+    val wavSource = File(outDir, ".wavsrc-test.$format")
+    wavSource.parentFile?.mkdirs()
+    wavSource.writeBytes("wav-source:$format".toByteArray())
+    var sidecarPath: String? = null
+    var sidecarRel: String? = null
+    if (hasSidecar) {
+        val lrcRel = sidecarFor(targetRel)
+        val lrcFile = File(outDir, lrcRel)
+        lrcFile.parentFile?.mkdirs()
+        lrcFile.writeText(sidecarText!!)
+        sidecarPath = lrcFile.absolutePath
+        sidecarRel = lrcRel
+    }
+
+    val response = JSONObject()
+    response.put("status", "ok")
+    response.put("reason", reason + if (hasSidecar) "；已生成歌词文件" else "；未找到歌词")
+    response.put("title", title)
+    response.put("artist", artist)
+    response.put("album", album)
+    response.put("fmt", "wav")
+    response.put("special", false)
+    response.put("passthrough", false)
+    response.put("outputPath", "")
+    response.put("outputRelPath", targetRel)
+    response.put("sidecarPath", sidecarPath ?: JSONObject.NULL)
+    response.put("sidecarRelPath", sidecarRel ?: JSONObject.NULL)
+    response.put("wavSourcePath", wavSource.absolutePath)
+    return response.toString()
+}
+
+internal fun failedWavResponse(
+    reason: String = "无法解码为 WAV：模拟解码失败",
+    title: String = "",
+    artist: String = "",
+    album: String = "",
+): String {
+    val response = JSONObject(failedResponse(reason))
+    response.put("fmt", "wav")
+    response.put("title", title)
+    response.put("artist", artist)
+    response.put("album", album)
+    response.put("wavSourcePath", JSONObject.NULL)
+    return response.toString()
+}
+
+/** Records WAV transcodes; throws a readable [WavTranscodeException] when configured to fail. */
+internal class FakeWavTranscoder(
+    var failFor: Set<String> = emptySet(),
+    var onTranscode: ((File, File) -> Unit)? = null,
+) : WavTranscoder {
+    val calls: MutableList<Pair<String, String>> = ArrayList()
+
+    override fun transcode(source: File, target: File) {
+        calls.add(source.name to target.name)
+        onTranscode?.invoke(source, target)
+        if (source.name in failFor) {
+            throw WavTranscodeException("无法解码为 WAV：模拟解码失败（${source.name}）")
+        }
+        target.writeBytes("WAV:${source.name}:${source.length()}".toByteArray())
+    }
 }
 
 internal fun formatLocale(bytes: Long): String =

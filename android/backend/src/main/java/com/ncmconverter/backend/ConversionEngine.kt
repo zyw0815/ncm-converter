@@ -102,6 +102,8 @@ internal class ConversionEngine(
     private val openTree: (shouldContinue: () -> Boolean) -> TreeSink,
     private val availableBytes: (File) -> Long,
     private val mutex: Mutex,
+    private val wavTranscoder: WavTranscoder? = null,
+    private val deleteSource: SourceDeleter = SourceDeleter { null },
 ) {
     fun convert(request: EngineRequest): Flow<EngineEvent> = flow {
         mutex.withLock {
@@ -176,7 +178,8 @@ internal class ConversionEngine(
                 }
                 val outcome = try {
                     withContext(NonCancellable) {
-                        commitPrepared(prepared, tree, request.options)
+                        val committed = commitPrepared(prepared, tree, request.options)
+                        applySourceDeletion(committed, track, request.options)
                     }
                 } finally {
                     runCatching { File(jobRoot, "track-$index").deleteRecursively() }
@@ -293,6 +296,7 @@ internal class ConversionEngine(
                 existingNames = tree.existingNames.toList(),
                 embedLyrics = options.embedLyrics,
                 lyricsMode = options.lyricsMode.bridgeValue,
+                toWav = options.toWav,
             )
             val rawResponse = try {
                 bridge.convert(requestJson)
@@ -335,20 +339,75 @@ internal class ConversionEngine(
                     )
                 )
             }
-            val outputPathRaw = response.outputPath
-            if (outputPathRaw.isNullOrEmpty()) {
-                return Prepared.Terminal(
-                    withMetadata(failedOutcome("bridge 未返回本地输出文件路径"), metadata)
-                )
-            }
-            val outputFile = File(outputPathRaw)
-            if (!isInsideDirectory(outputFile, outputDir) || !outputFile.isFile) {
-                return Prepared.Terminal(
-                    withMetadata(
-                        failedOutcome("bridge 输出文件缺失或位于输出目录之外：$outputPathRaw"),
-                        metadata,
+            val outputFile: File
+            if (options.toWav) {
+                // WAV mode: the bridge resolved the `.wav` / `.lrc` target names and wrote the
+                // sidecar locally; `wavSourcePath` is the local FLAC/MP3 to decode on-device.
+                val sourceRaw = response.wavSourcePath
+                if (sourceRaw.isNullOrEmpty()) {
+                    return Prepared.Terminal(
+                        withMetadata(failedOutcome("bridge 未返回 WAV 解码源文件路径"), metadata)
                     )
-                )
+                }
+                val wavSource = File(sourceRaw)
+                val inside = isInsideDirectory(wavSource, outputDir) || isInsideDirectory(wavSource, inputDir)
+                if (!inside || !wavSource.isFile) {
+                    return Prepared.Terminal(
+                        withMetadata(
+                            failedOutcome("WAV 解码源文件缺失或位于工作目录之外：$sourceRaw"),
+                            metadata,
+                        )
+                    )
+                }
+                if (FileNames.extensionOf(outputRel) != "wav") {
+                    return Prepared.Terminal(
+                        withMetadata(
+                            failedOutcome("WAV 模式的输出路径必须以 .wav 结尾：$outputRel"),
+                            metadata,
+                        )
+                    )
+                }
+                val transcoder = wavTranscoder
+                    ?: return Prepared.Terminal(
+                        withMetadata(failedOutcome("WAV 转码器未配置"), metadata)
+                    )
+                val wavTarget = File(outputDir, ".wav-${UUID.randomUUID()}.wav")
+                try {
+                    transcoder.transcode(wavSource, wavTarget)
+                } catch (t: Throwable) {
+                    if (t is CancellationException) throw t
+                    runCatching { wavTarget.delete() }
+                    val reason = if (t is WavTranscodeException) {
+                        messageOf(t)
+                    } else {
+                        "WAV 转换失败：${messageOf(t)}"
+                    }
+                    return Prepared.Terminal(withMetadata(failedOutcome(reason), metadata))
+                }
+                if (!wavTarget.isFile || wavTarget.length() <= 0L) {
+                    runCatching { wavTarget.delete() }
+                    return Prepared.Terminal(
+                        withMetadata(failedOutcome("WAV 转换失败：未生成有效的 WAV 文件"), metadata)
+                    )
+                }
+                outputFile = wavTarget
+            } else {
+                val outputPathRaw = response.outputPath
+                if (outputPathRaw.isNullOrEmpty()) {
+                    return Prepared.Terminal(
+                        withMetadata(failedOutcome("bridge 未返回本地输出文件路径"), metadata)
+                    )
+                }
+                val candidate = File(outputPathRaw)
+                if (!isInsideDirectory(candidate, outputDir) || !candidate.isFile) {
+                    return Prepared.Terminal(
+                        withMetadata(
+                            failedOutcome("bridge 输出文件缺失或位于输出目录之外：$outputPathRaw"),
+                            metadata,
+                        )
+                    )
+                }
+                outputFile = candidate
             }
 
             var sidecarFile: File? = null
@@ -480,6 +539,36 @@ internal class ConversionEngine(
             special = metadata?.special ?: false,
         )
 
+    /**
+     * Applies [ConversionOptions.deleteSource] after the commit decision: only a final
+     * [TrackStatus.OK] deletes the source audio and its paired lyric; PARTIAL / SKIPPED / FAILED
+     * keep them. A deletion failure downgrades the result to PARTIAL with a readable reason.
+     *
+     * On success the OK reason gets an informational note (matching the prototype notes):
+     * `已删除原文件及同名 LRC` when a paired lyric was deleted, `已删除原文件` otherwise.
+     */
+    private fun applySourceDeletion(
+        outcome: TrackOutcome,
+        track: TrackInput,
+        options: ConversionOptions,
+    ): TrackOutcome {
+        if (!options.deleteSource || outcome.status != TrackStatus.OK) return outcome
+        val failure = try {
+            deleteSource.delete(track)
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            messageOf(t)
+        }
+        if (failure == null) {
+            val note = if (track.hasLyric) DELETED_WITH_LYRIC_NOTE else DELETED_AUDIO_NOTE
+            return outcome.copy(reason = joinReasons(outcome.reason, note))
+        }
+        return outcome.copy(
+            status = TrackStatus.PARTIAL,
+            reason = joinReasons(outcome.reason, "原文件删除失败：$failure"),
+        )
+    }
+
     /** Replaces the failure reason while keeping the bridge-reported tags. */
     private fun withMetadata(failure: TrackOutcome, metadata: TrackOutcome): TrackOutcome =
         failure.copy(
@@ -509,5 +598,7 @@ internal class ConversionEngine(
     internal companion object {
         const val JOB_PREFIX = "convert-"
         const val MIN_FREE_MARGIN_BYTES = 16L * 1024 * 1024
+        const val DELETED_WITH_LYRIC_NOTE = "已删除原文件及同名 LRC"
+        const val DELETED_AUDIO_NOTE = "已删除原文件"
     }
 }
