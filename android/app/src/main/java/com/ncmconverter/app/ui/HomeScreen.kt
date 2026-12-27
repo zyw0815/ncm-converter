@@ -81,7 +81,7 @@ fun HomeScreen(
         QueueToolbar(state, vm)
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.queue.isEmpty()) {
-                EmptyQueue(onPickFiles)
+                EmptyQueue()
             } else {
                 LazyColumn(
                     state = listState,
@@ -522,14 +522,6 @@ private fun HomeFooter(state: UiState, vm: AppViewModel) {
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bg)
-            .drawBehind {
-                drawLine(
-                    color = c.line,
-                    start = Offset(0f, 0.5.dp.toPx()),
-                    end = Offset(size.width, 0.5.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
             .navigationBarsPadding(),
     ) {
         Row(
@@ -599,7 +591,7 @@ private fun HomeFooter(state: UiState, vm: AppViewModel) {
 }
 
 @Composable
-private fun EmptyQueue(onPickFiles: () -> Unit) {
+private fun EmptyQueue() {
     val c = LocalAppColors.current
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
@@ -611,14 +603,6 @@ private fun EmptyQueue(onPickFiles: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Txt(text = "还没有添加音乐", color = c.fg, size = 17.sp, weight = FontWeight.W600, maxLines = 1)
             Txt(text = "选择文件，或一次导入整个文件夹", color = c.muted, size = 13.sp)
-            LinkButton(
-                text = "选择文件",
-                onClick = onPickFiles,
-                color = c.primary,
-                size = 14.sp,
-                weight = FontWeight.W500,
-                contentPadding = PaddingValues(horizontal = 14.dp),
-            )
         }
     }
 }
