@@ -1,8 +1,14 @@
-# ncm-converter Android 后端（`android/backend`）
+# ncm-converter Android（Compose 前端 + 共享 core 后端）
 
-本目录是 ncm-converter 的 **Android 后端库**：把仓库共享的 Python `core/`（NCM 解析/转换、标签、歌词）通过 Chaquopy 跑在 Android 上，并用 Kotlin 包一层 SAF 导入/输出、缓存、预览与转换编排。**不包含任何前端 UI**（无 Activity/Compose/布局/主题），也不申请存储权限。
+本目录包含 Android 版的两部分：
 
-- 计划与契约：[`docs/plans/2026-12-27-android-backend.md`](../docs/plans/2026-12-27-android-backend.md)（Kotlin API、Python bridge、Android 工程、验证）
+- `android/app`：Jetpack Compose 前端，按仓库内原型 `dist/NCM-Android-Preview.html` 实现（队列、管理与重试、设置、历史、独立歌词下载、WAV、删源等）。
+- `android/backend`：Android 后端库，把仓库共享的 Python `core/`（NCM 解析/转换、标签、歌词）通过 Chaquopy 跑在 Android 上，并用 Kotlin 包一层 SAF 导入/输出、缓存、预览与转换编排。后端自身不申请存储权限，也不包含 UI。
+
+> 下面第 1–8 节主要是后端库的接口、行为与验证记录；文末「Android 应用（`android/app`）」是前端构建与验证说明。
+
+- 后端计划与契约：[`docs/plans/2026-12-27-android-backend.md`](../docs/plans/2026-12-27-android-backend.md)
+- 前端计划与清单：[`docs/plans/2026-12-28-android-ui.md`](../docs/plans/2026-12-28-android-ui.md)
 - 模块：`android/backend`，包名 `com.ncmconverter.backend`，产物是 Android library（AAR）
 - Python bridge：`android/backend/src/main/python/ncm_bridge.py`（`preview_ncm` / `convert`，纯 Python，桌面 pytest 可直接 import）
 - 共享 Python 源码：仓库根 `core/`，**不复制、不分叉**；Gradle 任务 `syncCorePython` 在构建前把它同步到 `android/backend/build/generated/python/core/` 并加入 Chaquopy sourceSet。
@@ -375,11 +381,52 @@ android/
 ### 8.4 未验证 / 已知限制
 
 - **真实设备与系统 `ExternalStorageProvider`**：未在真机、真实公共目录（如 `/storage/emulated/0/Download/netease/cloudmusic/Music/`）、真实 `ACTION_OPEN_DOCUMENT_TREE` 用户授权流程上回归；instrumented 测试使用的是测试 APK 内的 `TestDocumentsProvider`（`AndroidManifest.xml` 中仅测试使用，需 `exported=true` + `MANAGE_DOCUMENTS` 才能被 `DocumentsProvider.attachInfo` 接受；同 UID 调用无需授权）。`"wt"` 被拒、创建失败、自动改名均为测试 provider 模拟，不代表所有厂商 provider 行为。
-- **宿主 app 以 AAR 形式接入**：未单独创建一个外部宿主 app 工程验证 `implementation(files("backend-release.aar"))` 的安装与运行；androidTest APK 实际上充当了宿主（library 的 assets/jni/Python 运行时经 AGP 合并进 app，未在 app 模块应用 Chaquopy），25 项通过可以证明库作为 app 一部分可运行，但独立 AAR 消费流程、release AAR 运行、签名/混淆未验证（`isMinifyEnabled=false`）。
-- **在线歌词**：测试中 `embedLyrics=false` 或提供本地 `.lrc`，未验证 `INTERNET` 权限下的网易云在线歌词请求；`musicId` 缺失/网络失败路径只有核心 Python 单测覆盖。
+- **真实设备与系统 `ExternalStorageProvider`**：后端 instrumented 测试仍使用 `TestDocumentsProvider`；app 阶段在 API 36 `google_apis` 模拟器上通过真实 `ExternalStorageProvider` 走通了 SAF 目录选择、输出、覆盖、外嵌 LRC、WAV、删源与独立歌词写入。真机/厂商 ROM 仍未回归；`"wt"` 等 provider 行为可能因厂商而异。
+- **宿主 app 以 AAR 形式接入**：`android/app` 通过 `implementation(project(":backend"))` 成功打包并运行（APK 内含 Chaquopy/Python）；未单独验证外部工程只拿 `backend-release.aar` 的消费方式、release 运行、签名/混淆（`isMinifyEnabled=false`）。
+- **在线歌词**：`INTERNET` 权限下的真实网易云歌曲/歌单查询已在模拟器端到端验证（歌曲 186016、歌单 3778678）；`musicId` 缺失/网络失败路径仍有核心 Python 单测覆盖。
 - **真实 NCM 与大数据**：只用合成夹具（静音 FLAC/MP3 + JPEG 封面，无版权音频）；未用真实网易云 NCM 验证，也未在设备上测超大文件/多 GB 文件/缓存写满场景（空间不足与缓存失败为 JVM fake 覆盖）。
 - **系统 `MediaMetadataRetriever` 细节**：FLAC 多艺术家只返回一个值（实测 `方文山`），MP3 为 `周杰伦/方文山` 拼接；预览 `artists` 不保证与 NCM header 一致。不同 ROM 的标签/封面提取可能不同。
 - **性能/大目录**：未测数万文件的输出树枚举耗时；每次 `convert` 都会整树枚举一次。
 - **release ABI 裁剪**：目前 release 与 debug 一样含两种 ABI（`buildTypes.release.ndk.abiFilters` 对 Chaquopy 的打包未生效，已回退该配置）；计划允许“release 可后续只 arm64”，留作后续事项。
-- **未做/不在范围**：WAV 转码、独立歌词下载、拼音排序、删除原文件、前台服务、通知、任何 UI/Compose/Activity、Google Play 发布。
+- **首版后端未做、后续已在 app 阶段补齐**：WAV 转码（MediaCodec）、独立歌词下载（SAF 选目录写 Music/LRC）、拼音排序、删除原文件、Compose 前端。仍未做：前台服务/通知、Google Play 发布。
 - **测试用例本身**：instrumented 断言曾按实际系统行为修正两处：(1) `core.lyrics.parse_lrc` 会去掉空行与行尾空白，sidecar `.lrc` 末尾无换行；(2) 上述 FLAC 多艺术家行为。
+
+---
+
+## 9. Android 应用（`android/app`）
+
+### 9.1 构建
+
+前置条件与后端相同（JDK 17、Android SDK 36、`python3.13`；见第 2 节）。
+
+```bash
+cd android
+export JAVA_HOME=/path/to/jdk-17
+./gradlew :app:assembleDebug
+# 产物：android/app/build/outputs/apk/debug/app-debug.apk
+# 本地测试包：cp android/app/build/outputs/apk/debug/app-debug.apk ../dist/NCM-Converter-android-debug.apk
+```
+
+`app` 只应用 `com.android.application` + Kotlin/Compose 插件，依赖 `project(":backend")`；Chaquopy 仍只在 `:backend` 应用，APK 实际包含 Python 3.13、`core/`、`ncm_bridge`、pycryptodome、mutagen、pypinyin。`versionName` / `versionCode` 从仓库根 `version.py` 派生（1.4.0 → 10400）。
+
+### 9.2 功能与 Android 适配
+
+- 按原型 `dist/NCM-Android-Preview.html` 实现：导入 NCM/MP3/FLAC（文件多选或 SAF 文件夹，同名 `.lrc` 配对/随选）、预览与封面、按标题排序、队列/管理/全选/移除/清空、行菜单与歌曲信息、开始/停止/重试失败/重试此曲、结果页、历史、设置、主题、独立歌词下载。
+- 设置：SAF 输出目录（最近列表 + 系统选择器，持久授权）、输出目录文件列表（过滤 `.thumbnails` 等隐藏项）、可编辑命名模板与 4 预设、冲突默认**覆盖**、保留目录结构、歌词内嵌/外嵌、WAV、删除原文件（首次确认，成功后 reason 追加“已删除原文件及同名 LRC/原文件”）、恢复默认（保留输出目录）、保存；运行中保存设置下一批生效；设置/主题/历史/最近目录/歌词目录持久化（SharedPreferences）。
+- 独立歌词：用户选择父目录（建议 Music）后后端写入 `<所选>/LRC/`；无 MediaStore 平台限制、无需存储权限；未选择时点下载自动弹 SAF 选择器，选完继续；真实歌曲/歌单下载、逐首进度、取消、已有跳过。
+- 仅声明 `INTERNET`；不申请存储/通知等权限。系统选择器从 Download/Music 初始位置打开。
+- 删除原文件：树导入时使用持久读写授权；文件多选合约同时申请读写。provider 拒绝删除时结果降为 `PARTIAL` 并保留输出、写明原因。
+
+### 9.3 验证记录（2026-12-28，API 36 `ncm_gui36` / google_apis arm64）
+
+- `:app:assembleDebug` 成功；APK 约 50 MB（debug，arm64-v8a + x86_64），安装/冷启动正常。
+- 真实 ExternalStorageProvider + 真实 Chaquopy + 真实网络 E2E：文件夹导入 9 首 → 拼音/符号排序 → 9 首转换全部 OK（NCM 内部格式 FLAC/MP3、直通 FLAC/MP3）→ 标签/封面/内嵌歌词回读验证通过；WAV（`pcm_s16le`, 44.1 kHz, mono, 1.2 s）与精确 `.lrc` sidecar（无 `.lrc.txt`）；外嵌 LRC；删除源音频+同名 LRC 且结果 OK；失败/重试（坏 FLAC → FAILED → 修复后重试此曲成功）；取消（当前行回待转、历史“已停止 · n 首”）；9 首结果/历史/输出文件列表；设置/历史/主题/目录冷启动持久化；独立歌词真实歌曲 186016 保存 2462 B 并二次跳过、公开歌单 3778678 下载 7 首后取消、无效输入文案。
+- 后端：JVM 143 项、instrumented 60 项（TestDocumentsProvider）、Python 243 项全部通过；`ruff` 通过。
+- 截图：`/tmp/app-shots/` 与本地 `dist/android-ui-screenshots/`（不入库）。
+
+### 9.4 已知限制
+
+- 仅 API 36 `google_apis` 模拟器验证，未在真机/厂商 ROM 回归；文件多选（`ACTION_OPEN_DOCUMENT` 含写权限）未在 UI E2E 单独走完（文件夹导入/删源/配对已实测），真机首次使用请重点确认文件多选与删源权限。
+- WAV 固定 16-bit PCM（保留源采样率/声道）；特殊格式（m4a 等）或解码器不支持时明确 FAILED；真实设备只实测 16-bit 解码输出，8/float/24/32-bit 转换由 JVM 单测覆盖。
+- 独立歌词需先授权目录（Android 11+ 不允许 MediaStore 写非媒体到公共 Music）；歌单自然完成未等待到底（下载 7 首后取消验证进度/取消/落盘）。
+- 队列不持久化（设置/历史持久化）；无前台服务/通知，长批次请保持 App 前台；不包含 Google Play 发布配置。

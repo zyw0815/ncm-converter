@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "ncm-converter-android"
 include(":backend")
+include(":app")
