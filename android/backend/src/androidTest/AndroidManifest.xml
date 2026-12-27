@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Test-only DocumentsProvider exposing a cache directory as a SAF tree, so the backend's
+         DocumentsContract path can be exercised end-to-end without user interaction.
+         DocumentsProvider.attachInfo requires android:exported="true" and protection by
+         MANAGE_DOCUMENTS; this provider only exists in the androidTest APK and tests call it from
+         the same app/UID, so no permission grant is needed. -->
+    <application>
+        <provider
+            android:name="com.ncmconverter.backend.TestDocumentsProvider"
+            android:authorities="com.ncmconverter.backend.test.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:readPermission="android.permission.MANAGE_DOCUMENTS"
+            android:writePermission="android.permission.MANAGE_DOCUMENTS" />
+    </application>
+
+</manifest>
