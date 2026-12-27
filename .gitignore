@@ -35,6 +35,14 @@ build/
 dist/
 *.spec.bak
 
+# ===== Android =====
+.gradle/
+.kotlin/
+local.properties
+*.iml
+*.jks
+*.keystore
+
 # ===== 编辑器 / IDE =====
 .idea/
 .vscode/
