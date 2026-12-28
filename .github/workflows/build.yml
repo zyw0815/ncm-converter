@@ -104,6 +104,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: ''    # The runner already has platform-tools; install the versions we need below.
 
       - name: Install Android SDK packages
         run: |
