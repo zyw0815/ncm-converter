@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      The backend declares no permissions on purpose:
+      - File access goes through SAF URIs/tree grants handed in by the host app.
+      - `INTERNET` is needed for optional online lyrics and must be declared by the host app.
+      - No storage permissions are required or requested.
+    -->
+
+</manifest>

@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: '3.9'
       - run: pip install ruff==0.4.8
-      - run: ruff check core/ gui/ tests/
+      - run: ruff check core/ gui/ tests/ android/backend/src/main/python
 
   test:
     needs: lint
@@ -51,3 +51,34 @@ jobs:
 
       - name: Run tests
         run: pytest -q
+
+  android:
+    needs: lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.13 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: ''    # The runner already has platform-tools; install the versions we need below.
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Run Android unit tests and compile the app
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain :backend:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest
