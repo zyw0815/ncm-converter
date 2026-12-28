@@ -1,4 +1,3 @@
-# tests/test_android_bridge_extras.py
 """ncm_bridge 新增端点的契约测试（Android UI 后端补齐）：
 
 - ``sort_title_indices``：复用 core.title_sort 规则、稳定返回原下标；
@@ -20,7 +19,7 @@ from core.title_sort import title_sort_key
 from tests.conftest import build_ncm
 
 _BRIDGE_PATH = (
-    Path(__file__).resolve().parents[1]
+    Path(__file__).resolve().parents[2]
     / "android" / "backend" / "src" / "main" / "python" / "ncm_bridge.py"
 )
 

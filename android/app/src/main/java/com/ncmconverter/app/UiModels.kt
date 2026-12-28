@@ -1,7 +1,6 @@
 package com.ncmconverter.app
 
 import android.net.Uri
-import androidx.compose.ui.graphics.ImageBitmap
 import com.ncmconverter.backend.ConflictPolicy
 import com.ncmconverter.backend.ConversionOptions
 import com.ncmconverter.backend.LyricsMode
@@ -42,7 +41,7 @@ enum class QueueStatus(val label: String) {
 }
 
 enum class ConflictChoice(val label: String, val note: String) {
-    OVERWRITE("覆盖", "用新文件替换旧文件"),
+    OVERWRITE("覆盖", "覆盖旧文件，同批重名加序号"),
     RENAME("重命名", "自动添加 (1)、(2) 等序号"),
     SKIP("跳过", "保留旧文件，不重复转换"),
 }
@@ -85,13 +84,13 @@ data class QueueItem(
     val sourceKind: String,
     /** Audio format inside the source (from NCM metadata / extension), lower-case. */
     val innerFormat: String,
-    val cover: ImageBitmap?,
     val coverBytes: ByteArray?,
     val relativeDir: String,
     val status: QueueStatus = QueueStatus.PENDING,
     val reason: String = "",
     val outputPath: String? = null,
     val outputUri: String? = null,
+    val outputTreeUri: String? = null,
     val outputLabel: String? = null,
     val attempts: Int = 0,
 ) {
@@ -117,7 +116,6 @@ val PLACEHOLDER_ITEM = QueueItem(
     album = "日光海面",
     sourceKind = "FLAC",
     innerFormat = "flac",
-    cover = null,
     coverBytes = null,
     relativeDir = "海边",
 )

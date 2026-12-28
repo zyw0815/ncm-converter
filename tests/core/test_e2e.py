@@ -1,4 +1,3 @@
-# tests/test_e2e.py
 import shutil
 import subprocess
 import pytest

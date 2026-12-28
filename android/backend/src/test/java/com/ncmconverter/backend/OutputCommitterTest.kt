@@ -39,6 +39,20 @@ class OutputCommitterTest {
     // ---------------------------------------------------------------- overwrite
 
     @Test
+    fun overwrite_protectsActualProviderNameAndCrossFormatLyrics() {
+        val sink = FakeTreeSink(adjustCreatedName = { if (it == "a.flac") "b.flac" else null })
+        val writer = committer(sink, ConflictPolicy.OVERWRITE)
+        writer.commit(plan(rel = "a.flac", sidecarRel = "a.lrc", sidecarContent = "first"))
+        val mp3 = writer.commit(plan(rel = "b.mp3", sidecarRel = "b.lrc")) as CommitOutcome.Committed
+        assertEquals("b (1).mp3", mp3.outputRelativePath)
+        assertEquals("b (1).lrc", mp3.sidecarRelativePath)
+        assertEquals("first", sink.content("b.lrc"))
+        val flac = writer.commit(plan(rel = "b.flac")) as CommitOutcome.Committed
+        assertEquals("b (1).flac", flac.outputRelativePath)
+        assertTrue(sink.overwritten.isEmpty())
+    }
+
+    @Test
     fun overwrite_existingAudio_isReplacedInPlaceWithoutRenaming() {
         val sink = FakeTreeSink(listOf("Album/Disc/song.flac", "Album/Disc/other.flac"))
         val outcome = committer(sink, ConflictPolicy.OVERWRITE).commit(plan(content = "new-audio"))

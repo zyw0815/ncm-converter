@@ -41,6 +41,18 @@ class BackendImportInstrumentedTest {
     }
 
     @Test
+    fun directAndTreeGrantsUseOneIdentityPerDocument() = runBlocking {
+        TestDocumentsProvider.writeBytes(context, "A/Song.flac", byteArrayOf(1))
+        TestDocumentsProvider.writeBytes(context, "B/Song.flac", byteArrayOf(2))
+        val tree = backend.importTree(TestDocumentsProvider.treeUri())
+        val direct = TestDocumentsProvider.documentUri("A/Song.flac")
+        val result = backend.importFiles(listOf(direct, tree[0].uri, tree[1].uri))
+        assertEquals(2, result.size)
+        assertEquals(tree.map { it.id }, result.map { it.id })
+        assertEquals(direct, result.first().uri)
+    }
+
+    @Test
     fun importTree_walksRecursivelyPairsLyricsAndFiltersUnsupportedFiles() = runBlocking {
         TestDocumentsProvider.writeBytes(context, "Root.flac", byteArrayOf(1, 2, 3, 4, 5))
         TestDocumentsProvider.writeText(context, "Root.lrc", "[00:00.00]root")

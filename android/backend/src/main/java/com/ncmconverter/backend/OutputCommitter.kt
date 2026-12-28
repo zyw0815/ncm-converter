@@ -11,8 +11,10 @@ internal data class TrackInput(
     val displayName: String,
     val relativeDir: String,
     val sizeBytes: Long,
-    val hasLyric: Boolean,
-)
+    val lyricKey: String?,
+) {
+    val hasLyric: Boolean get() = lyricKey != null
+}
 
 /** Result of one write into the output tree. */
 internal sealed class SinkResult {
@@ -75,7 +77,8 @@ internal sealed class CommitOutcome {
  * [policy]. Decisions the Python bridge already made from `existingNames` are trusted for the
  * *name*; this class only enforces the write semantics:
  *
- *  - OVERWRITE: existing audio is replaced in place via [TreeSink.overwriteFile] (`"wt"`). If the
+ *  - OVERWRITE: only files predating this queue can be replaced. Batch collisions are numbered
+ *    before writing. Existing audio is replaced in place via [TreeSink.overwriteFile]. If the
  *    provider refuses or the write fails, the track fails with an explicit reason. It never
  *    falls back to a renamed file. (A target that vanished after enumeration is created fresh.)
  *  - RENAME: the bridge already picked a free name. A target that unexpectedly exists anyway is
@@ -90,9 +93,34 @@ internal sealed class CommitOutcome {
 internal class OutputCommitter(
     private val sink: TreeSink,
     private val policy: ConflictPolicy,
+    reservedOutputs: Set<String> = emptySet(),
 ) {
+    // One committer per run. Keep these separate from the provider's pre-existing files.
+    private val claimed = sortedSetOf(String.CASE_INSENSITIVE_ORDER).apply {
+        for (path in reservedOutputs) {
+            add(path)
+            val lyric = FileNames.sidecarPathFor(path)
+            if (lyric in sink.existingNames) add(lyric)
+        }
+    }
+
+    private fun batchPath(requested: String, withLyrics: Boolean): String {
+        fun taken(path: String, includeExisting: Boolean): Boolean =
+            path in claimed || (includeExisting && path in sink.existingNames)
+
+        var path = requested
+        var counter = 0
+        // A generated suffix must never overwrite an unrelated existing numbered file.
+        while (taken(path, counter > 0) ||
+            (withLyrics && taken(FileNames.sidecarPathFor(path), counter > 0))
+        ) {
+            path = FileNames.numberedPath(requested, ++counter)
+        }
+        return path
+    }
+
     fun commit(plan: CommitPlan): CommitOutcome {
-        val audioRel = FileNames.normalizeRelativePath(plan.outputRelPath)
+        val requested = FileNames.normalizeRelativePath(plan.outputRelPath)
             ?: return CommitOutcome.Failed("bridge 返回了非法输出路径：${plan.outputRelPath}")
 
         val hasSidecarRel = plan.sidecarRelPath != null
@@ -104,7 +132,7 @@ internal class OutputCommitter(
         if (plan.sidecarRelPath != null) {
             val normalized = FileNames.normalizeRelativePath(plan.sidecarRelPath)
                 ?: return CommitOutcome.Failed("bridge 返回了非法歌词路径：${plan.sidecarRelPath}")
-            if (!FileNames.isSidecarFor(audioRel, normalized)) {
+            if (!FileNames.isSidecarFor(requested, normalized)) {
                 return CommitOutcome.Failed("歌词路径与音频输出不一致：$normalized")
             }
             val file = plan.sidecarFile!!
@@ -115,6 +143,7 @@ internal class OutputCommitter(
         }
 
         val existing = sink.existingNames
+        val audioRel = if (policy == ConflictPolicy.OVERWRITE) batchPath(requested, hasSidecarRel) else requested
         val audioExists = audioRel in existing
         if (audioExists) {
             when (policy) {
@@ -163,6 +192,7 @@ internal class OutputCommitter(
             }
         }
         existing.add(actualAudioRel)
+        claimed.add(actualAudioRel)
 
         // ---- sidecar ----
         var sidecarFailure: String? = null
@@ -175,6 +205,7 @@ internal class OutputCommitter(
                 is SidecarOutcome.Written -> {
                     committedSidecar = outcome.relPath
                     existing.add(outcome.relPath)
+                    claimed.add(outcome.relPath)
                 }
                 is SidecarOutcome.Failed -> sidecarFailure = outcome.reason
             }
@@ -195,6 +226,8 @@ internal class OutputCommitter(
     }
 
     private fun commitSidecar(relPath: String, file: File): SidecarOutcome {
+        // A provider may rename the audio to a stem already used by another format.
+        if (relPath in claimed) return SidecarOutcome.Failed("同批歌词已存在，未覆盖：$relPath")
         val existing = sink.existingNames
         val exists = relPath in existing
         val mime = FileNames.mimeTypeFor(relPath)

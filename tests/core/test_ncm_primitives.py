@@ -1,4 +1,3 @@
-# tests/test_ncm_primitives.py
 from core.ncm import build_keybox, xor_audio
 
 

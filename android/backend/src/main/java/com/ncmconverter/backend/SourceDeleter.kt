@@ -29,15 +29,14 @@ internal class AndroidSourceDeleter(
 
     override fun delete(track: TrackInput): String? {
         val source = byId[track.id] ?: return "找不到源文件记录（${track.displayName}）"
-        val failures = ArrayList<String>()
-        deleteUri(source.uri)?.let { failures.add("源音频 ${source.displayName}：$it") }
+        deleteUri(source.uri)?.let { return "源音频 ${source.displayName}：$it" }
+        if (!track.hasLyric) return null
         source.lyricUri?.let { lyricUri ->
             val lyricName = guessDisplayName(lyricUri)
                 ?: (FileNames.stemOf(source.displayName) + ".lrc")
-            deleteUri(lyricUri)?.let { failures.add("配对歌词 $lyricName：$it") }
+            deleteUri(lyricUri)?.let { return "配对歌词 $lyricName：$it" }
         }
-        if (failures.isEmpty()) return null
-        return failures.joinToString("；")
+        return null
     }
 
     /** Returns `null` when the document/file is gone afterwards, or a readable failure reason. */

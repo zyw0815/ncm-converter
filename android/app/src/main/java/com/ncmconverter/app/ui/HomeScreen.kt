@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ncmconverter.app.AppViewModel
+import com.ncmconverter.app.CoverUtil
 import com.ncmconverter.app.QueueItem
 import com.ncmconverter.app.QueueStatus
 import com.ncmconverter.app.R
@@ -386,6 +388,9 @@ private fun QueueRow(index: Int, item: QueueItem, state: UiState, vm: AppViewMod
     val rowHeight = 72.dp
     val artSize = 50.dp
     val managing = state.managing
+    // Reserve the same width for all row numbers, including 100+ tracks and larger fonts.
+    val digits = state.queue.size.toString().length.coerceAtLeast(2)
+    val indexWidth = if (managing) 22.dp else with(LocalDensity.current) { (10 * digits).sp.toDp() }
     val job = state.job
     val selected = item.id in state.selected
     val showTag = item.hasLocalLyrics && item.status == QueueStatus.PENDING && state.settings.lyrics
@@ -398,7 +403,7 @@ private fun QueueRow(index: Int, item: QueueItem, state: UiState, vm: AppViewMod
                     val y = 0.5.dp.toPx()
                     drawLine(
                         color = c.line,
-                        start = Offset((artSize + 42.dp).toPx(), y),
+                        start = Offset((artSize + indexWidth + 22.dp).toPx(), y),
                         end = Offset(size.width - 3.dp.toPx(), y),
                         strokeWidth = 1.dp.toPx(),
                     )
@@ -419,7 +424,7 @@ private fun QueueRow(index: Int, item: QueueItem, state: UiState, vm: AppViewMod
             if (managing) {
                 Ring(checked = selected)
             } else {
-                Box(modifier = Modifier.width(20.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.width(indexWidth), contentAlignment = Alignment.Center) {
                     Txt(
                         text = String.format(Locale.US, "%02d", index + 1),
                         color = c.muted,
@@ -431,7 +436,7 @@ private fun QueueRow(index: Int, item: QueueItem, state: UiState, vm: AppViewMod
                 }
             }
             Spacer(Modifier.width(11.dp))
-            CoverBox(bitmap = item.cover, size = artSize, radius = 10.dp)
+            CoverBox(bitmap = CoverUtil.rememberCover(item.coverBytes), size = artSize, radius = 10.dp)
             Spacer(Modifier.width(11.dp))
             Column(
                 modifier = Modifier.weight(1f),

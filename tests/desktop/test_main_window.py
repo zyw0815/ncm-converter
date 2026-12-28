@@ -1,4 +1,3 @@
-# tests/test_main_window.py
 import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")  # noqa: E402
 

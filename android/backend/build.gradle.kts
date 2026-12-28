@@ -85,7 +85,7 @@ chaquopy {
         // Android runtime Python version. The build machine needs a matching `python3.13`.
         version = "3.13"
         pip {
-            // Keep in sync with docs/plans/2026-12-27-android-backend.md.
+            // Android dependencies are independent of the desktop requirements.txt.
             // Deliberately no numpy / Pillow: core/ncm.py falls back to Crypto.Util.strxor.
             install("pycryptodome==3.21.0")
             install("mutagen==1.47.0")

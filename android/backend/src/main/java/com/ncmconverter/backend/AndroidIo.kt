@@ -82,6 +82,16 @@ internal fun guessDisplayName(uri: Uri): String? {
     return name.takeIf { it.isNotEmpty() }
 }
 
+/** Tree grants and single-file grants can point at the very same provider document. */
+internal fun documentKey(uri: Uri): String {
+    val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+    return if (uri.scheme == ContentResolver.SCHEME_CONTENT && uri.authority != null && id != null) {
+        DocumentsContract.buildDocumentUri(uri.authority, id).toString()
+    } else {
+        uri.normalizeScheme().toString()
+    }
+}
+
 private fun parentDocumentKey(uri: Uri): String? {
     if (uri.scheme == ContentResolver.SCHEME_FILE) {
         return uri.path?.let { File(it).parent }?.let { "file:$it" }
@@ -167,7 +177,7 @@ internal class TrackImporter(private val resolver: ContentResolver) {
         for (entry in entries) {
             currentCoroutineContext().ensureActive()
             if (!FileNames.isSupportedAudioName(entry.file.displayName)) continue
-            val uriString = entry.uri.toString()
+            val uriString = documentKey(entry.uri)
             if (!seen.add(uriString)) continue
             val lyric = pickLyric(entry, lyricEntries)
             tracks.add(
@@ -193,7 +203,7 @@ internal class TrackImporter(private val resolver: ContentResolver) {
         }
         if (audioParent == null) {
             // Never guess between several same-stem lyrics with unknown parents.
-            return candidates.distinctBy { it.uri }.singleOrNull {
+            return candidates.distinctBy { documentKey(it.uri) }.singleOrNull {
                 FileNames.stemOf(it.file.displayName).equals(FileNames.stemOf(audio.file.displayName), ignoreCase = true)
             }
         }
@@ -280,7 +290,7 @@ internal class TrackImporter(private val resolver: ContentResolver) {
             val audioUri = location.documentUri(audio.documentId)
             tracks.add(
                 SourceTrack(
-                    id = FileNames.trackIdFor(audioUri.toString()),
+                    id = FileNames.trackIdFor(documentKey(audioUri)),
                     uri = audioUri,
                     displayName = audio.name,
                     relativeDir = audio.dir,

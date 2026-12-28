@@ -26,7 +26,9 @@ data class SourceTrack(
     val relativeDir: String = "",
     val sizeBytes: Long = -1L,
     val lyricUri: Uri? = null,
-)
+) {
+    val filenameSortTitle: String get() = FileNames.filenameSortTitle(displayName)
+}
 
 /**
  * Preview metadata for a track. Never contains audio samples.
@@ -41,12 +43,15 @@ data class TrackPreview(
     val album: String,
     val format: String,
     val cover: ByteArray? = null,
+    /** Sort separately from the display title when metadata is missing. */
+    val sortTitle: String = title,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is TrackPreview) return false
         return trackId == other.trackId &&
             title == other.title &&
+            sortTitle == other.sortTitle &&
             artists == other.artists &&
             album == other.album &&
             format == other.format &&
@@ -56,6 +61,7 @@ data class TrackPreview(
     override fun hashCode(): Int {
         var result = trackId.hashCode()
         result = 31 * result + title.hashCode()
+        result = 31 * result + sortTitle.hashCode()
         result = 31 * result + artists.hashCode()
         result = 31 * result + album.hashCode()
         result = 31 * result + format.hashCode()
@@ -66,7 +72,7 @@ data class TrackPreview(
 
 /** What to do when the final output name is already taken in the output tree. */
 enum class ConflictPolicy {
-    /** Replace the existing document in place (via `openOutputStream(..., "wt")`). */
+    /** Replace pre-existing documents, but number collisions within the same queue. */
     OVERWRITE,
 
     /** Pick the next free name (`song.flac` -> `song (1).flac`), matching desktop behaviour. */
@@ -152,6 +158,10 @@ data class ConversionRequest(
     val tracks: List<SourceTrack>,
     val outputTreeUri: Uri,
     val options: ConversionOptions = ConversionOptions(),
+    /** Earlier results in this queue and tree, protected across stop/resume and retries. */
+    val reservedOutputs: Set<String> = emptySet(),
+    /** Other queue entries that still need their inputs, e.g. when retrying just one failure. */
+    val retainedSources: List<SourceTrack> = emptyList(),
 )
 
 /**

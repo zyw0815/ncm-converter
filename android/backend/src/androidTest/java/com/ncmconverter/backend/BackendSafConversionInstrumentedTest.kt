@@ -83,6 +83,23 @@ class BackendSafConversionInstrumentedTest {
     private fun file(relativePath: String): File = TestDocumentsProvider.fileFor(context, relativePath)
 
     @Test
+    fun overwriteAndDelete_keepsBothFormatsAndTheirSharedLyrics() = runBlocking {
+        TestDocumentsProvider.writeBytes(context, "In/Double.flac", Fixtures.bytesOfAsset(context, Fixtures.SRC_FLAC))
+        TestDocumentsProvider.writeBytes(context, "In/Double.mp3", Fixtures.bytesOfAsset(context, Fixtures.SRC_MP3))
+        TestDocumentsProvider.writeText(context, "In/Double.lrc", Fixtures.LRC_TEXT)
+        val tree = TestDocumentsProvider.treeUri()
+        val tracks = backend.importTree(tree)
+        val options = options(policy = ConflictPolicy.OVERWRITE, keepDirectoryStructure = false).copy(deleteSource = true)
+        val events = backend.convert(ConversionRequest(tracks, tree, options)).toList()
+        assertEquals(outcomes(events).toString(), 2, summary(events).succeeded)
+        assertTrue(file("Double.flac").isFile)
+        assertTrue(file("Double (1).mp3").isFile)
+        assertEquals(Fixtures.LRC_SIDECAR_TEXT, file("Double.lrc").readText())
+        assertEquals(Fixtures.LRC_SIDECAR_TEXT, file("Double (1).lrc").readText())
+        assertTrue(file("In").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
     fun convertsFlacAndMp3IntoTheSafTree_preservingDirectoriesWithSidecarLyrics() = runBlocking {
         val prefix = "Inbox/Album/Disc"
         writeSources(prefix)

@@ -153,6 +153,7 @@ internal class TrackPreviewLoader(
                                 return TrackPreview(
                                     trackId = track.id,
                                     title = parsed.title.ifBlank { FileNames.stemOf(track.displayName) },
+                                    sortTitle = parsed.title.trim().ifEmpty { track.filenameSortTitle },
                                     artists = parsed.artists,
                                     album = parsed.album,
                                     format = parsed.format.ifBlank { "?" },
@@ -220,6 +221,7 @@ internal class TrackPreviewLoader(
             TrackPreview(
                 trackId = track.id,
                 title = title.ifEmpty { FileNames.stemOf(track.displayName) },
+                sortTitle = title.ifEmpty { track.filenameSortTitle },
                 artists = if (artist.isEmpty()) emptyList() else listOf(artist),
                 album = album,
                 format = format,
@@ -262,6 +264,7 @@ internal class TrackPreviewLoader(
     private fun fallback(track: SourceTrack, format: String): TrackPreview = TrackPreview(
         trackId = track.id,
         title = FileNames.stemOf(track.displayName).ifBlank { track.displayName },
+        sortTitle = track.filenameSortTitle,
         artists = emptyList(),
         album = "",
         format = format,

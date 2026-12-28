@@ -1,4 +1,3 @@
-# tests/test_formats.py
 from core.formats import detect_format
 
 

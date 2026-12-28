@@ -386,6 +386,85 @@ class ConversionEngineExtrasTest {
 
     // ------------------------------------------------------------------ deleteSource
 
+    private val overwriteDelete = ConversionOptions(conflictPolicy = ConflictPolicy.OVERWRITE, deleteSource = true)
+
+    @Test
+    fun overwrite_replacesOldTargetButNeverAnEarlierResultOrItsSidecar() = runBlocking {
+        val bridge = FakeBridge().apply { onConvert = { defaultConvertResponse(it, sidecar = true) } }
+        val tree = FakeTreeSink(listOf("Album/song.flac", "Album/song.lrc", "Album/song (1).lrc"))
+        val deleted = mutableListOf<String>()
+        val events = engine(bridge, tree = tree, deleteSource = SourceDeleter { deleted.add(it.id); null })
+            .convert(request(listOf(input("a"), input("b")), overwriteDelete)).toList()
+        assertEquals(listOf("Album/song.flac", "Album/song.lrc"), tree.overwritten)
+        assertEquals(listOf("Album/song (2).flac", "Album/song (2).lrc"), tree.created)
+        assertEquals(listOf("song.flac", "song (2).flac"), events.outcomes().map { it.outputDisplayName })
+        assertEquals(listOf("a", "b"), deleted)
+        assertEquals(2, events.completed().succeeded)
+    }
+
+    @Test
+    fun sharedLyric_onlyTheLastSuccessfulOwnerDeletesIt() = runBlocking {
+        val tracks = listOf(input("a"), input("b")).map { it.copy(lyricKey = "shared") }
+        for (failed in listOf(emptySet(), setOf("a"), setOf("b"))) {
+            val bridge = FakeBridge().apply { onConvert = { defaultConvertResponse(it) } }
+            val deleted = mutableListOf<TrackInput>()
+            val stager = FakeStager(failFor = failed)
+            val events = engine(bridge, stager, FakeTreeSink(), deleteSource = SourceDeleter { deleted.add(it); null })
+                .convert(request(tracks, overwriteDelete)).toList()
+            assertEquals(failed.size, events.completed().failed)
+            assertEquals(if (failed.isEmpty()) listOf("b") else emptyList(), deleted.filter { it.hasLyric }.map { it.id })
+            assertEquals(tracks.map { it.id } - failed, deleted.map { it.id })
+        }
+    }
+
+    @Test
+    fun retry_protectsExistingQueueResultsAndLyricsOfOtherTracks() = runBlocking {
+        val bridge = FakeBridge().apply { onConvert = { defaultConvertResponse(it) } }
+        val tree = FakeTreeSink(listOf("Album/song.flac"))
+        val deleted = mutableListOf<TrackInput>()
+        val run = EngineRequest(
+            listOf(input("retry").copy(lyricKey = "shared")), overwriteDelete,
+            reservedOutputs = setOf("Album/song.flac"), retainedLyrics = setOf("shared"),
+        )
+        engine(bridge, tree = tree, deleteSource = SourceDeleter { deleted.add(it); null }).convert(run).toList()
+        assertEquals(listOf("Album/song (1).flac"), tree.created)
+        assertTrue(tree.overwritten.isEmpty())
+        assertFalse(deleted.single().hasLyric)
+    }
+
+    @Test
+    fun stopDuringCommit_reportsTheCompletedWriteButKeepsSource() = runBlocking {
+        var stop = false
+        val tree = FakeTreeSink(onWrite = { stop = true })
+        val bridge = FakeBridge().apply { onConvert = { defaultConvertResponse(it) } }
+        val deleted = mutableListOf<String>()
+        val run = EngineRequest(listOf(input("a"), input("b")), overwriteDelete, stopRequested = { stop })
+        val events = engine(bridge, tree = tree, deleteSource = SourceDeleter { deleted.add(it.id); null })
+            .convert(run).toList()
+        assertEquals("Album/song.flac", events.outcomes().single().outputRelativePath)
+        assertEquals(ConversionSummary(2, 1, 0, 0, 0, true), events.completed())
+        assertTrue(deleted.isEmpty())
+        assertEquals(1, bridge.convertCalls)
+        assertNoConvertJobLeft()
+    }
+
+    @Test
+    fun cancellingCollectorDuringWrite_neverDeletesTheUnreportedSource() = runBlocking {
+        val bridge = FakeBridge().apply { onConvert = { defaultConvertResponse(it) } }
+        val tree = FakeTreeSink()
+        val deleted = mutableListOf<String>()
+        val runner = launch {
+            val job = coroutineContext[Job]!!
+            tree.onWrite = { job.cancel() }
+            engine(bridge, tree = tree, deleteSource = SourceDeleter { deleted.add(it.id); null })
+                .convert(request(listOf(input("a")), overwriteDelete)).toList()
+        }
+        runner.join()
+        assertTrue(runner.isCancelled)
+        assertEquals(listOf("Album/song.flac"), tree.created)
+        assertTrue(deleted.isEmpty())
+    }
+
     @Test
     fun deleteSource_success_deletesAfterCommit_andKeepsOk() = runBlocking {
         val bridge = FakeBridge().apply { onConvert = { defaultConvertResponse(it) } }

@@ -1,4 +1,3 @@
-# tests/test_task_model.py
 from PyQt6.QtCore import Qt
 from gui.task_model import QueueModel, Row
 

@@ -4,10 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -20,6 +20,9 @@ import java.util.UUID
 internal data class EngineRequest(
     val tracks: List<TrackInput>,
     val options: ConversionOptions,
+    val reservedOutputs: Set<String> = emptySet(),
+    val retainedLyrics: Set<String> = emptySet(),
+    val stopRequested: () -> Boolean = { false },
 )
 
 /** Internal counterpart of [ConversionEvent]. */
@@ -151,8 +154,12 @@ internal class ConversionEngine(
 
             val job = currentCoroutineContext()[Job]
             val tree: TreeSink = try {
-                openTree { job?.isActive != false }
+                openTree { job?.isActive != false && !request.stopRequested() }
             } catch (t: Throwable) {
+                if (t is CancellationException && job?.isActive != false && request.stopRequested()) {
+                    emit(EngineEvent.Completed(summary.build(cancelled = true)))
+                    return
+                }
                 if (t is CancellationException) throw t
                 val reason = "无法访问输出目录：${messageOf(t)}"
                 failAll(request.tracks, summary, reason)
@@ -160,26 +167,28 @@ internal class ConversionEngine(
                 return
             }
 
-            var cancelled = false
+            val committer = OutputCommitter(tree, request.options.conflictPolicy, request.reservedOutputs)
+            // A failed, skipped or not-yet-processed source keeps its claim on the shared LRC.
+            val lyricUsers = request.tracks.mapNotNull { it.lyricKey }.groupingBy { it }.eachCount().toMutableMap()
             for ((index, track) in request.tracks.withIndex()) {
-                if (!currentCoroutineContext().isActive) {
-                    cancelled = true
-                    break
-                }
+                currentCoroutineContext().ensureActive()
+                if (request.stopRequested()) break
                 emit(EngineEvent.TrackStarted(index, total, track))
 
                 val prepared = withContext(NonCancellable) {
                     prepareTrack(jobRoot, index, track, request.options, tree)
                 }
-                if (!currentCoroutineContext().isActive) {
-                    // Current file finished converting, but the run was cancelled: do not submit.
-                    cancelled = true
-                    break
-                }
+                currentCoroutineContext().ensureActive()
+                if (request.stopRequested()) break
                 val outcome = try {
                     withContext(NonCancellable) {
-                        val committed = commitPrepared(prepared, tree, request.options)
-                        applySourceDeletion(committed, track, request.options)
+                        val committed = commitPrepared(prepared, committer)
+                        // Consult the original job, not this NonCancellable write context.
+                        if (job?.isActive == false || request.stopRequested()) {
+                            committed
+                        } else {
+                            applySourceDeletion(committed, track, request, lyricUsers)
+                        }
                     }
                 } finally {
                     runCatching { File(jobRoot, "track-$index").deleteRecursively() }
@@ -188,20 +197,7 @@ internal class ConversionEngine(
                 emit(EngineEvent.TrackFinished(index, outcome))
             }
 
-            if (cancelled) {
-                // Best effort: emit the summary before propagating cancellation. A cancelled
-                // collector will typically abort this emit; the CancellationException is rethrown
-                // below either way.
-                try {
-                    emit(EngineEvent.Completed(summary.build(cancelled = true)))
-                } catch (_: CancellationException) {
-                    // expected: the collecting coroutine is already cancelled
-                }
-                throw CancellationException("转换已取消")
-            }
-            emit(EngineEvent.Completed(summary.build(cancelled = false)))
-        } catch (e: CancellationException) {
-            throw e
+            emit(EngineEvent.Completed(summary.build(cancelled = request.stopRequested())))
         } finally {
             runCatching { jobRoot.deleteRecursively() }
         }
@@ -448,8 +444,7 @@ internal class ConversionEngine(
 
     private fun commitPrepared(
         prepared: Prepared,
-        tree: TreeSink,
-        options: ConversionOptions,
+        committer: OutputCommitter,
     ): TrackOutcome {
         return when (prepared) {
             is Prepared.Terminal -> prepared.outcome
@@ -466,7 +461,6 @@ internal class ConversionEngine(
                     special = response.special,
                 )
                 try {
-                    val committer = OutputCommitter(tree, options.conflictPolicy)
                     val outcome = committer.commit(
                         CommitPlan(
                             outputRelPath = value.outputRelPath,
@@ -550,17 +544,21 @@ internal class ConversionEngine(
     private fun applySourceDeletion(
         outcome: TrackOutcome,
         track: TrackInput,
-        options: ConversionOptions,
+        request: EngineRequest,
+        lyricUsers: MutableMap<String, Int>,
     ): TrackOutcome {
-        if (!options.deleteSource || outcome.status != TrackStatus.OK) return outcome
+        if (!request.options.deleteSource || outcome.status != TrackStatus.OK) return outcome
+        val key = track.lyricKey
+        val deleteLyric = key != null && key !in request.retainedLyrics && lyricUsers[key] == 1
         val failure = try {
-            deleteSource.delete(track)
+            deleteSource.delete(if (deleteLyric) track else track.copy(lyricKey = null))
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             messageOf(t)
         }
         if (failure == null) {
-            val note = if (track.hasLyric) DELETED_WITH_LYRIC_NOTE else DELETED_AUDIO_NOTE
+            if (key != null) lyricUsers[key] = lyricUsers.getValue(key) - 1
+            val note = if (deleteLyric) DELETED_WITH_LYRIC_NOTE else DELETED_AUDIO_NOTE
             return outcome.copy(reason = joinReasons(outcome.reason, note))
         }
         return outcome.copy(

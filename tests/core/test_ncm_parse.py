@@ -1,4 +1,3 @@
-# tests/test_ncm_parse.py
 import pytest
 from tests.conftest import build_ncm
 from core.ncm import parse_ncm

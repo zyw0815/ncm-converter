@@ -1,4 +1,3 @@
-# tests/test_lyrics.py
 import os
 from core.lyrics import parse_lrc, find_lrc, read_lyrics
 from core.converter import convert_file

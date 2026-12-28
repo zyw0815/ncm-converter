@@ -38,6 +38,22 @@ internal object FileNames {
         return file.substring(0, idx)
     }
 
+    /** Match core.title_sort: split only a filename fallback, never a tagged title. */
+    fun filenameSortTitle(name: String): String {
+        val stem = stemOf(name).trim()
+        return stem.substringAfter(" - ").trim().ifEmpty { stem }
+    }
+
+    /** Insert the counter before the extension, leaving room for an optional .lrc sibling. */
+    fun numberedPath(path: String, index: Int): String {
+        val name = fileName(path)
+        val stem = stemOf(name)
+        val ext = name.removePrefix(stem)
+        val suffix = " ($index)"
+        val budget = MAX_SAFE_DISPLAY_NAME_BYTES - suffix.length - maxOf(4, ext.toByteArray().size)
+        return join(parentDir(path), truncateUtf8(stem, budget) + suffix + ext)
+    }
+
     /** Returns `ncm`, `mp3` or `flac` (lowercase) when [displayName] is a supported audio file. */
     fun supportedAudioExtension(displayName: String): String? {
         val ext = extensionOf(displayName)

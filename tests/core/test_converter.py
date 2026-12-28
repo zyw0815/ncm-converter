@@ -1,4 +1,3 @@
-# tests/test_converter.py
 import os
 import core.converter as conv
 from tests.conftest import build_ncm

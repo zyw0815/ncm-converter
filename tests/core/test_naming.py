@@ -1,4 +1,3 @@
-# tests/test_naming.py
 import os
 from core.naming import render_name, resolve_conflict
 

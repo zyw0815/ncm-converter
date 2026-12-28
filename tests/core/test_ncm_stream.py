@@ -1,4 +1,3 @@
-# tests/test_ncm_stream.py
 """NCM 流式/增量解析测试：header 前缀、required 精确值、分块解密、
 无 numpy 回退、损坏/恶意头部与旧 parse_ncm 兼容。"""
 import base64

@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ncmconverter.app.AppViewModel
+import com.ncmconverter.app.CoverUtil
 import com.ncmconverter.app.LYRICS_WAIT_CONVERSION
 import com.ncmconverter.app.LyricsKind
 import com.ncmconverter.app.MAX_LYRICS_INPUT
@@ -341,7 +342,7 @@ private fun InfoBody(sheet: SheetState.Info, state: UiState) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             CoverBox(
-                bitmap = item.cover,
+                bitmap = CoverUtil.rememberCover(item.coverBytes, maxEdge = 256),
                 size = 114.dp,
                 radius = 18.dp,
                 modifier = Modifier.shadow(
@@ -402,7 +403,7 @@ private fun ConfirmClearBody(state: UiState) {
 @Composable
 private fun ConfirmDeleteBody() {
     Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
-        Hint("仅在转换成功后删除原文件及同名 LRC，删除后无法恢复；失败或部分完成的曲目会保留原文件。")
+        Hint("仅在转换成功后删除原文件，删除后无法恢复。共用的同名 LRC 会等相关歌曲全部成功后再删除。")
         Spacer(Modifier.height(4.dp))
     }
 }

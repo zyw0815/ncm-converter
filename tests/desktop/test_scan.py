@@ -1,4 +1,3 @@
-# tests/test_scan.py
 import os
 from gui.main_window import scan_inputs
 

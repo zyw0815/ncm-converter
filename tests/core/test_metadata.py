@@ -1,4 +1,3 @@
-# tests/test_metadata.py
 from core.metadata import extract_tags, image_info
 
 

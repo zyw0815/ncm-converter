@@ -176,7 +176,7 @@ internal fun input(
     relativeDir: String = "Album",
     sizeBytes: Long = 100L,
     hasLyric: Boolean = false,
-): TrackInput = TrackInput(id, displayName, relativeDir, sizeBytes, hasLyric)
+): TrackInput = TrackInput(id, displayName, relativeDir, sizeBytes, if (hasLyric) "lyric:$id" else null)
 
 /**
  * Minimal stand-in for the Python bridge's conflict logic: picks `song.flac` (or

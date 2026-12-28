@@ -1,4 +1,3 @@
-# tests/test_android_converter.py
 """Android SAF 所需的纯函数冲突决策与 converter 扩展：
 existing_names 三策略、base_rel_dir、流式大文件、sidecar/embed、失败清理。"""
 import os

@@ -111,6 +111,31 @@ class BackendPreviewInstrumentedTest {
     }
 
     @Test
+    fun queuePreview_sortsUntaggedFilesBySongWithoutChangingDisplayName() = runBlocking {
+        val titles = listOf("A - Zebra", "Z - Alpha - Live")
+        val previews = titles.map { name ->
+            val file = Fixtures.decodeAsset(context, Fixtures.SRC_FLAC, File(work, "$name.flac"))
+            backend.queuePreview(Fixtures.trackFor(file, name))
+        }
+        assertEquals(titles, previews.map { it.title })
+        assertEquals(listOf("Zebra", "Alpha - Live"), previews.map { it.sortTitle })
+        assertEquals(listOf(1, 0), backend.sortTitleIndices(previews.map { it.sortTitle }))
+    }
+
+    @Test
+    fun queueCover_isBoundedEvenForLargeArtwork() {
+        val image = android.graphics.Bitmap.createBitmap(1024, 768, android.graphics.Bitmap.Config.ARGB_8888)
+        val bytes = java.io.ByteArrayOutputStream()
+        image.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, bytes)
+        image.recycle()
+        val cover = CoverProcessor(maxDimension = 256).process(bytes.toByteArray())!!
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(cover, 0, cover.size, bounds)
+        assertEquals(256, bounds.outWidth)
+        assertEquals(192, bounds.outHeight)
+    }
+
+    @Test
     fun mp3AndFlacPreview_useMediaMetadataRetrieverOrFallback() = runBlocking {
         val flac = Fixtures.decodeAsset(context, Fixtures.SRC_FLAC, File(work, "src.flac"))
         val mp3 = Fixtures.decodeAsset(context, Fixtures.SRC_MP3, File(work, "src.mp3"))

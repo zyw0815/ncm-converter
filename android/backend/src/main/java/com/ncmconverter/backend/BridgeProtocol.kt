@@ -69,9 +69,8 @@ internal sealed class BridgeLyricsFetchResult {
 }
 
 /**
- * Pure JSON wire protocol between Kotlin and `ncm_bridge.py` (contract:
- * `docs/plans/2026-12-27-android-backend.md`, section "Python bridge"). No Android dependencies,
- * so it can be verified with plain JVM tests.
+ * JSON contract between Kotlin and `ncm_bridge.py`. BridgeProtocolTest verifies
+ * request and response fields on the JVM without Android dependencies.
  */
 internal val ConflictPolicy.bridgeValue: String
     get() = when (this) {

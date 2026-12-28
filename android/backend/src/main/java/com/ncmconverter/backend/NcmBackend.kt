@@ -41,6 +41,7 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
     private val cacheRoot = File(appContext.cacheDir, CACHE_DIR_NAME)
     private val importer = TrackImporter(resolver)
     private val previewLoader = TrackPreviewLoader(appContext, bridge, cacheRoot)
+    private val queueLoader = TrackPreviewLoader(appContext, bridge, cacheRoot, CoverProcessor(maxDimension = 256))
 
     /**
      * Filters [uris] to `.ncm` / `.mp3` / `.flac` and returns them as tracks in first-seen order.
@@ -68,6 +69,12 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
      * into a filename-based fallback preview; this function does not throw business errors.
      */
     suspend fun preview(track: SourceTrack): TrackPreview = previewLoader.load(track)
+
+    /** Keep only a small encoded image per row. Never retain a large undecodable raw cover. */
+    suspend fun queuePreview(track: SourceTrack): TrackPreview {
+        val preview = queueLoader.load(track)
+        return if ((preview.cover?.size ?: 0) > 128 * 1024) preview.copy(cover = null) else preview
+    }
 
     /**
      * Sorts [titles] with the desktop ordering rules (`core/title_sort.py`: symbols, digits,
@@ -128,6 +135,10 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
      * cold: nothing happens until it is collected. Each collection acquires the backend-wide
      * [Mutex], so conversions started from multiple places run strictly one after another.
      *
+     * For an interactive stop, keep collecting and return true from [stopRequested] until the
+     * cancelled summary arrives. A write in progress finishes and reports its result without
+     * starting source deletion. Cancelling the collector itself cannot deliver buffered events.
+     *
      * Cancellation: collect this flow in a cancellable coroutine (e.g. `viewModelScope.launch`).
      * Cancellation takes effect between files; the file currently being converted is allowed to
      * finish its bridge conversion but is **not** committed to the output tree, the cache is
@@ -135,7 +146,7 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
      * the SAF commit lets that commit finish and stops before the next track. `ConversionSummary`
      * is only delivered when the run completes without cancellation.
      */
-    fun convert(request: ConversionRequest): Flow<ConversionEvent> = flow {
+    fun convert(request: ConversionRequest, stopRequested: () -> Boolean = { false }): Flow<ConversionEvent> = flow {
         val tracks = request.tracks
         val byId = HashMap<String, SourceTrack>(tracks.size)
         for (track in tracks) byId[track.id] = track
@@ -147,7 +158,7 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
                 SafTreeSink.open(
                     resolver, request.outputTreeUri,
                     backupDir = File(appContext.noBackupFilesDir, "overwrite"),
-                    inputs = tracks.flatMap { listOfNotNull(it.uri, it.lyricUri) },
+                    inputs = (tracks + request.retainedSources).flatMap { listOfNotNull(it.uri, it.lyricUri) },
                     shouldContinue = shouldContinue,
                 )
             },
@@ -159,7 +170,14 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
             deleteSource = AndroidSourceDeleter(resolver, byId),
         )
         val inputs = tracks.map { it.toInput() }
-        engine.convert(EngineRequest(inputs, request.options)).collect { event ->
+        val run = EngineRequest(
+            tracks = inputs,
+            options = request.options,
+            reservedOutputs = request.reservedOutputs,
+            retainedLyrics = request.retainedSources.mapNotNull { it.lyricUri?.let(::documentKey) }.toSet(),
+            stopRequested = stopRequested,
+        )
+        engine.convert(run).collect { event ->
             emit(event.toPublic(tracks))
         }
     }.flowOn(Dispatchers.IO)
@@ -169,7 +187,7 @@ class NcmBackend internal constructor(context: Context, private val bridge: NcmB
         displayName = displayName,
         relativeDir = relativeDir,
         sizeBytes = sizeBytes,
-        hasLyric = lyricUri != null,
+        lyricKey = lyricUri?.let(::documentKey),
     )
 
     private fun EngineEvent.toPublic(tracks: List<SourceTrack>): ConversionEvent = when (this) {

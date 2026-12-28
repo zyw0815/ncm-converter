@@ -1,4 +1,3 @@
-# tests/test_android_bridge.py
 """ncm_bridge 契约测试：preview 条件（ok/need_more/error/封面）与 convert
 （ok/partial/skipped/failed、三种冲突、baseRelDir、sidecar/embed、passthrough）。"""
 import importlib.util
@@ -14,7 +13,7 @@ from core.ncm import MAGIC, NcmNeedMoreData, parse_ncm_header
 from tests.conftest import build_ncm
 
 _BRIDGE_PATH = (
-    Path(__file__).resolve().parents[1]
+    Path(__file__).resolve().parents[2]
     / "android" / "backend" / "src" / "main" / "python" / "ncm_bridge.py"
 )
 

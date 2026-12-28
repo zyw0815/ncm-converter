@@ -220,8 +220,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun addImportedTracks(all: List<SourceTrack>) {
+        val incoming = all.associateBy { it.id }
+        // The folder grant may supply a previously missing sibling LRC or relative path.
+        _state.update { st ->
+            st.copy(queue = st.queue.map { item ->
+                val match = incoming[item.id] ?: return@map item
+                val dir = item.relativeDir.ifBlank { match.relativeDir }
+                val lyric = item.track.lyricUri ?: match.lyricUri
+                if (dir == item.relativeDir && lyric == item.track.lyricUri) item
+                else item.copy(track = item.track.copy(relativeDir = dir, lyricUri = lyric), relativeDir = dir)
+            })
+        }
         val existingIds = _state.value.queue.map { it.id }.toSet()
-        val fresh = all.filter { it.id !in existingIds }.distinctBy { it.id }
+        val fresh = incoming.values.filterNot { it.id in existingIds }
         if (fresh.isEmpty()) {
             _state.update { it.copy(importing = false, importingText = "") }
             if (all.isNotEmpty()) showToast("这些歌曲已在队列中")
@@ -238,7 +249,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 async(Dispatchers.Default) {
                     gate.withPermit {
                         val preview = try {
-                            backend.preview(track)
+                            backend.queuePreview(track)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -251,7 +262,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // Sort only the new batch (existing rows keep their order), using the desktop sort rules.
-        val titles = fresh.map { track -> previewTitle(track, previews[track.id]) }
+        val titles = fresh.map { track -> previews[track.id]?.sortTitle ?: track.filenameSortTitle }
         val order = resolveSortOrder(titles)
         val sorted = order.map { fresh[it] }
 
@@ -302,7 +313,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val artist = preview?.artists?.map { it.trim() }?.filter { it.isNotEmpty() }?.joinToString(", ").orEmpty()
         val album = preview?.album?.trim().orEmpty()
         val innerFormat = preview?.format?.trim()?.lowercase(Locale.ROOT).orEmpty()
-        val coverBytes = preview?.cover
         return QueueItem(
             track = track,
             title = title,
@@ -310,8 +320,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             album = album,
             sourceKind = sourceKind,
             innerFormat = innerFormat,
-            cover = CoverUtil.decode(coverBytes),
-            coverBytes = coverBytes,
+            coverBytes = preview?.cover,
             relativeDir = track.relativeDir,
         )
     }
@@ -443,20 +452,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 selected = emptySet(),
             )
         }
-        val trackById = rows.associateBy { it.id }
+        val active = rowIds.toSet()
         val request = ConversionRequest(
-            tracks = rowIds.mapNotNull { trackById[it]?.track },
+            tracks = rows.map { it.track },
             outputTreeUri = Uri.parse(outUri),
             options = cfg.toBackendOptions(),
+            reservedOutputs = s.queue.mapNotNull { if (it.outputTreeUri == outUri) it.outputPath else null }.toSet(),
+            retainedSources = s.queue.filter { it.id !in active && it.status != QueueStatus.OK }.map { it.track },
         )
         convertJob = viewModelScope.launch {
             var finishedNormally = false
             var failure: Throwable? = null
             try {
-                backend.convert(request).collect { event ->
-                    handleConversionEvent(event, rowIds)
+                backend.convert(request, stopRequested = { _state.value.job?.stopping == true }).collect { event ->
+                    if (event is ConversionEvent.Completed) finishedNormally = !event.summary.cancelled
+                    handleConversionEvent(event)
                 }
-                finishedNormally = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -467,7 +478,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun handleConversionEvent(event: ConversionEvent, rowIds: List<String>) {
+    private fun handleConversionEvent(event: ConversionEvent) {
         when (event) {
             is ConversionEvent.Started -> Unit
             is ConversionEvent.TrackStarted -> {
@@ -497,6 +508,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 status = mapped,
                                 reason = r.reason,
                                 outputPath = r.outputRelativePath,
+                                outputTreeUri = cfg.outputUri,
                                 outputUri = r.outputUri?.toString(),
                                 outputLabel = if (r.outputRelativePath != null) cfg.outputLabel.ifBlank { "已选择文件夹" } else item.outputLabel,
                                 attempts = item.attempts + 1,
@@ -522,8 +534,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun stopConversion() {
         val job = _state.value.job ?: return
         if (job.stopping) return
+        // Keep collecting: a SAF write already in progress must still reach queue and history.
         _state.update { it.copy(job = it.job?.copy(stopping = true)) }
-        convertJob?.cancel()
     }
 
     private fun finishRun(cancelled: Boolean, error: Throwable?) {
