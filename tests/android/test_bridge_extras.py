@@ -76,7 +76,7 @@ def _run(request):
 def _files(directory):
     if not Path(directory).exists():
         return []
-    return sorted(str(p.relative_to(directory)) for p in Path(directory).rglob("*") if p.is_file())
+    return sorted(p.relative_to(directory).as_posix() for p in Path(directory).rglob("*") if p.is_file())
 
 
 # ---------------------------------------------------------------------------
