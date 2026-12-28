@@ -34,6 +34,20 @@ env/
 build/
 dist/
 *.spec.bak
+*.orig
+*.rej
+
+# ===== Android =====
+.gradle/
+.kotlin/
+local.properties
+*.iml
+*.jks
+*.keystore
+*.apk
+*.aab
+*.apks
+*.hprof
 
 # ===== 编辑器 / IDE =====
 .idea/

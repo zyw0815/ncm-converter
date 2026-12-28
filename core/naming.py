@@ -1,5 +1,7 @@
 # core/naming.py
 import os
+import posixpath
+from typing import Iterable, Optional
 
 _ILLEGAL = '<>:"/\\|?*'
 _FIELD_MAP = {"{标题}": "title", "{歌手}": "artists", "{专辑}": "album"}
@@ -49,3 +51,58 @@ def resolve_conflict(path: str, policy: str):
         if not os.path.exists(candidate):
             return candidate
     raise OSError(f"重命名超过上限：{path}")
+
+
+def _normalize_rel(path: str) -> str:
+    """相对路径统一成 `/` 分隔（Android SAF 的命名空间与桌面 os.sep 无关）。"""
+    return (path or "").replace("\\", "/")
+
+
+def normalize_relative_dir(base_rel_dir: str) -> str:
+    """规范化保留目录结构的前缀：'/' 分隔，去掉空段、'.' 与 '..'（防目录穿越）。"""
+    if not base_rel_dir:
+        return ""
+    parts = []
+    for part in str(base_rel_dir).replace("\\", "/").split("/"):
+        if part in ("", ".") or part == "..":
+            continue
+        parts.append(part)
+    return "/".join(parts)
+
+
+def conflict_suffix_name(relative_path: str, index: int) -> str:
+    """rename 冲突候选名（纯字符串函数）。
+
+    index=0 返回原名；index>=1 在扩展名前追加 ` (index)`：
+    conflict_suffix_name("song.flac", 1) == "song (1).flac"，与桌面规则一致。
+    """
+    name = _normalize_rel(relative_path)
+    if index <= 0:
+        return name
+    root, ext = posixpath.splitext(name)
+    return f"{root} ({index}){ext}"
+
+
+def resolve_conflict_name(relative_path: str, policy: str,
+                          existing_names: Iterable[str]) -> Optional[str]:
+    """纯函数冲突决策：不访问文件系统，路径统一用 `/` 分隔。
+
+    - 与 existing_names 不冲突时返回原名；
+    - policy='skip' 且已存在返回 None；
+    - policy='overwrite' 返回原名（调用方覆盖已有项）；
+    - 其余（'rename'）与桌面规则一致：song.flac -> song (1).flac -> song (2).flac。
+    """
+    name = _normalize_rel(relative_path)
+    existing = {_normalize_rel(item) for item in (existing_names or ())}
+    if name not in existing:
+        return name
+    policy = (policy or "").lower()
+    if policy == "skip":
+        return None
+    if policy == "overwrite":
+        return name
+    for i in range(1, 1000):
+        candidate = conflict_suffix_name(name, i)
+        if candidate not in existing:
+            return candidate
+    raise OSError(f"重命名超过上限：{name}")
