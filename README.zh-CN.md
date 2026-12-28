@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | Windows | Windows 10 及以上 | `NCM-Converter-windows.zip`，解压后可单独移动 EXE |
 | macOS | macOS 11 及以上，Apple 芯片 | `NCM-Converter-macos-arm64.zip` |
-| Android | Android 8.0 及以上，arm64-v8a 或 x86_64 | [目录授权、队列和设置](android/README.md) |
+| Android | Android 8.0 及以上，arm64-v8a 或 x86_64 | `NCM-Converter-android.apk`；[目录授权、队列和设置](android/README.md) |
 
 ![桌面版队列和输出设置](docs/images/desktop.png)
 

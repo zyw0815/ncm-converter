@@ -1,8 +1,8 @@
 name: Build
 run-name: "Build ${{ github.ref_name }}"
 
-# 推送 v* 标签（如 v1.0.0）时自动在 macOS 与 Windows 上各自打包；
-# 也可在 Actions 页面手动触发（workflow_dispatch）。
+# 推送 v* 标签（如 v1.5.0）时在 macOS、Windows 与 Android 上打包，并创建 GitHub Release；
+# 也可在 Actions 页面手动触发（workflow_dispatch，只构建，不创建 Release）。
 on:
   push:
     tags:
@@ -14,8 +14,6 @@ permissions:
 
 jobs:
   build:
-    permissions:
-      contents: write    # softprops/action-gh-release 需要
     strategy:
       fail-fast: false
       matrix:
@@ -88,8 +86,89 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}.zip
 
-      - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/')
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Python 3.13 for Chaquopy
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Prepare release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not configured."
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/ncm-release.keystore"
+
+      - name: Run Android tests and build release APK
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/ncm-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --console=plain --stacktrace :backend:testDebugUnitTest :app:assembleRelease
+
+      - name: Verify signed APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          test -f "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt2" dump badging "$apk" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)"
+          cp "$apk" "$GITHUB_WORKSPACE/NCM-Converter-android.apk"
+          ls -lh "$GITHUB_WORKSPACE/NCM-Converter-android.apk"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NCM-Converter-android
+          path: NCM-Converter-android.apk
+
+  release:
+    needs: [build, android]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read      # actions/download-artifact 需要
+      contents: write    # softprops/action-gh-release 需要
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets
+
+      - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.artifact }}.zip
+          name: ${{ github.ref_name }}
+          files: release-assets/*

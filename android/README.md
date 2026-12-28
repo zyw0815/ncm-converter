@@ -2,7 +2,9 @@
 
 [返回项目首页](../README.zh-CN.md) · [应用界面](app/src/main/java/com/ncmconverter/app/) · [文件与队列处理](backend/src/main/java/com/ncmconverter/backend/)
 
-Android 版支持 Android 8.0（API 26）及以上的 arm64-v8a 和 x86_64 设备。应用通过系统文件选择器（SAF）访问你选中的文件和目录，不要求全盘存储权限。
+正式安装包是 [Releases](https://github.com/zyw0815/ncm-converter/releases/latest) 中的 `NCM-Converter-android.apk`，支持 Android 8.0（API 26）及以上的 arm64-v8a 和 x86_64 设备。应用通过系统文件选择器（SAF）访问你选中的文件和目录，不要求全盘存储权限。
+
+> 如果之前安装过 `NCM-Converter-android-debug.apk` 测试包，需要先卸载它再安装正式版：测试包与正式版签名不同，无法直接覆盖升级。
 
 ## 第一次使用
 
@@ -57,3 +59,18 @@ Android 版支持 Android 8.0（API 26）及以上的 arm64-v8a 和 x86_64 设�
 ```
 
 Python 端的集成测试从仓库根目录运行：`python -m pytest -q tests/android`。验证覆盖或删除行为时，请使用单独的测试目录和文件副本。
+
+## 发布与签名
+
+推送 `v*` 标签时，[Build 工作流](../.github/workflows/build.yml) 会在 Ubuntu 上运行后端 JVM 测试并构建 release APK，校验签名后作为 `NCM-Converter-android.apk` 与 macOS、Windows 安装包一起附加到 GitHub Release。手动触发该工作流只构建，不创建 Release。
+
+release 签名由以下环境变量提供；本地缺少这些变量时，`assembleRelease` 产出未签名 APK：
+
+| 环境变量 | 说明 |
+| --- | --- |
+| `ANDROID_KEYSTORE_PATH` | PKCS12 keystore 的本地路径（CI 从 Secret 解码到临时目录） |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
+| `ANDROID_KEY_ALIAS` | 签名密钥别名 |
+| `ANDROID_KEY_PASSWORD` | 密钥密码 |
+
+GitHub 仓库 Secrets：`ANDROID_KEYSTORE_BASE64`（keystore 的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。请备份 keystore 和密码；之后的版本必须使用同一密钥，才能覆盖升级。

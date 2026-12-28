@@ -15,7 +15,7 @@ Organize local music on desktop and Android. Import `.ncm`, `.mp3` or `.flac` fi
 | --- | --- | --- |
 | Windows | Windows 10 or later | `NCM-Converter-windows.zip`. The extracted EXE is portable. |
 | macOS | macOS 11 or later, Apple Silicon | `NCM-Converter-macos-arm64.zip` |
-| Android | Android 8.0 or later, arm64-v8a or x86_64 | [Folder access, queue and settings](android/README.md) |
+| Android | Android 8.0 or later, arm64-v8a or x86_64 | `NCM-Converter-android.apk`; [folder access, queue and settings](android/README.md) |
 
 ![Desktop queue and output settings](docs/images/desktop.png)
 
